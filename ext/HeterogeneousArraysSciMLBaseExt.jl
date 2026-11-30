@@ -119,6 +119,8 @@ function raw_kwargs(SU, u0raw, tu; kwargs...)
         isempty(cb.continuous_callbacks) &&
         isempty(cb.discrete_callbacks) ||
         throw(ArgumentError("cv_wrapper does not support callbacks yet"))
+    # Not forwarded: some solvers (LSODA) reject any `callback` keyword, even an empty one.
+    delete!(kw, :callback)
     for k in TIME_KWARGS
         haskey(kw, k) && (kw[k] = strip_time(tu, kw[k], k))
     end

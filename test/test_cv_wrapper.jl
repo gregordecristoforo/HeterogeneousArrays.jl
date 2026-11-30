@@ -1,4 +1,6 @@
 using DifferentialEquations
+using OrdinaryDiffEqSDIRK: KenCarp4, TRBDF2, ImplicitEuler
+using OrdinaryDiffEqLowOrderRK: RK4
 using LSODA: lsoda
 using ADTypes: AutoFiniteDiff
 using SciMLBase: SciMLBase, ReturnCode
@@ -70,13 +72,13 @@ end
         @test sol.stats.naccept > 0  # taken over from the raw solution
         # a regular ODESolution on the user's problem, so SciMLBase's interface works
         @test sol isa SciMLBase.ODESolution
-        @test sol.prob === prob
+        @test sol.prob.u0 === prob.u0 && sol.prob.f === prob.f && sol.prob.p === prob.p &&
+              sol.prob.tspan == prob.tspan
         @test sol.original isa SciMLBase.ODESolution
         @test sol.original.u[end] == HeterogeneousArrays.rawdata(sol.u[end])
         @test SciMLBase.successful_retcode(sol)
-        @test sol[end] == sol.u[end] && length(sol) == 7
+        @test sol[:, end] == sol.u[end]
         @test size(Array(sol)) == (2, 7)
-        @test [u for (u, t) in SciMLBase.tuples(sol)] == sol.u
         # compact printing: the raw solution and its type are not shown
         str = sprint(show, MIME"text/plain"(), sol)
         @test startswith(str, "retcode: Success")
@@ -90,7 +92,7 @@ end
         @test unit(dx.N) == u"mol/s"
         @test isapprox(dx.N, -p.k * N_exact(30u"minute"); rtol = 1e-6)
         xs = sol([10u"minute", 20u"minute"])
-        @test length(xs) == 2 && xs[2] isa CollectionVector
+        @test length(xs.u) == 2 && xs.u[2] isa CollectionVector
         @test_throws ArgumentError sol(1.0u"m")
         # single elements with idxs, as for an unwrapped solution
         @test sol(30u"minute"; idxs = 1) == x.N

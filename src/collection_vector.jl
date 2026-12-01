@@ -9,8 +9,9 @@ promoted type (`promote_type`) of the per-field element types `elementtype(T, fi
 and is determined by `T` and `S`.
 
 Elements are unitful: both flat indexing and property access attach the unit of
-the field that owns the slot, and both assignment forms convert into it or
-throw. The plain numbers live behind [`rawdata`](@ref).
+the field that owns the element, and both assignment forms convert into it or
+throw. Flat indexing counts elements: a complex element is one element, although it
+occupies two storage slots. The plain numbers live behind [`rawdata`](@ref).
 
 ```julia
 julia> using HeterogeneousArrays, Unitful
@@ -235,14 +236,9 @@ CollectionVector(; kwargs...) = CollectionVector(NamedTuple(kwargs))
 end
 @inline eltypeof(::Type{T}, S::NamedTuple) where {T} = eltypeof(T, values(S))
 @inline function eltypeof(::Type{T}, specs::Tuple) where {T}
-    promote_type(elementtype(T, flat_ft(T, first(specs)[2])), eltypeof(T, Base.tail(specs)))
+    promote_type(elementtype(T, first(specs)[2]), eltypeof(T, Base.tail(specs)))
 end
 @inline eltypeof(::Type{T}, ::Tuple{}) where {T} = Union{}
-# Flat indexing works slot by slot: inside a multi-slot element a single slot has no field
-# type of its own, so it is read as a raw number. A slot of a complex element is its real or
-# imaginary part, with the field type of the parts (e.g. the unit of a complex quantity).
-@inline flat_ft(::Type{T}, ft) where {T} = slotcount(T, ft) == 1 ? ft : nothing
-@inline flat_ft(::Type{T}, cf::ComplexField) where {T} = cf.ft
 # Number of storage slots one element of field type `ft` occupies
 @inline slotcount(::Type{T}, ft) where {T} = sizeof(elementtype(T, ft)) ÷ sizeof(T)
 
@@ -277,6 +273,18 @@ end
 @inline shape_length(::Type, ::Tuple{}) = 0
 @inline spec_len(::Type, r::UnitRange{Int}, ft) = length(r)
 @inline spec_len(::Type{T}, ::Int, ft) where {T} = slotcount(T, ft)
+
+# Number of elements of the fields in `specs`, i.e. the length of the CollectionVector
+@inline function elementcount(::Type{T}, specs::Tuple) where {T}
+    slot, ft = first(specs)
+    return fieldlength(T, slot, ft) + elementcount(T, Base.tail(specs))
+end
+@inline elementcount(::Type, ::Tuple{}) = 0
+# Number of elements of one field
+@inline fieldlength(::Type, ::Int, ft) = 1
+@inline function fieldlength(::Type{T}, r::UnitRange{Int}, ft) where {T}
+    length(r) ÷ slotcount(T, ft)
+end
 
 """
     shapeof(x::CollectionVector) -> NamedTuple
@@ -384,44 +392,52 @@ materialize_field(data, r::UnitRange{Int}, ft) = collect(fieldview(data, r, ft))
 
 ## Tooling to index directly on CollectionVector
 # e.g. x[2] = 50u"cm"
+# Flat indexing counts elements across the fields in order: a scalar field is one element,
+# an array field contributes its length, and a multi-slot element (e.g. a complex number)
+# counts once. `x[i]` is the element with the field's element type.
 # Note that if the index `i` is a runtime value, the compiler cannot know which field owns
-# the slot (and as such the unit) and so will the return type will be a Union of all the
-# possible units of the CollectionVector. If there are not too many possible units (maximum 3
-# on Julia 1.13), the compiler will do some union splitting and produce specialized code for
-# each possibilities. But if there are more units than that, it will widen the return type to
-# a general `Quantity{T}`, which can then cause runtime dispatch if used in other functions.
+# the element (and as such its type) and so the return type will be a Union of all the
+# possible element types of the CollectionVector. If there are not too many of them (maximum
+# 3 on Julia 1.13), the compiler will do some union splitting and produce specialized code
+# for each possibility. But if there are more than that, it will widen the return type to
+# an abstract type, which can then cause runtime dispatch if used in other functions.
 # This is not a problem when indexing on fields.
-@inline Base.size(x::CollectionVector) = size(getfield(x, :data))
+@inline Base.size(x::CollectionVector{T, S}) where {T, S} = (elementcount(T, values(S)),)
 
 @inline function Base.getindex(x::CollectionVector{T, S}, i::Int) where {T, S}
-    data = getfield(x, :data)
-    slotget(data, i, values(S))
+    return elementget(x, i, 0, values(S))
 end
 
 @inline function Base.setindex!(x::CollectionVector{T, S}, v, i::Int) where {T, S}
+    elementset!(x, v, i, 0, values(S))
+    return x
+end
+
+# Walk the fields, `offset` being the number of elements before the current field. The field
+# with `offset < i <= offset + n` owns element `i`. An index that no field owns is out of
+# bounds.
+@inline function elementget(x, i, offset, specs::Tuple)
     data = getfield(x, :data)
-    slotset!(data, v, i, values(S))
+    slot, ft = first(specs)
+    n = fieldlength(eltype(data), slot, ft)
+    offset < i <= offset + n && return elementof(data, slot, ft, i - offset)
+    return elementget(x, i, offset + n, Base.tail(specs))
 end
+@inline elementget(x, i, offset, ::Tuple{}) = throw(BoundsError(x, i))
+@inline elementof(data, slot::Int, ft, j) = fieldview(data, slot, ft)
+@inline elementof(data, r::UnitRange{Int}, ft, j) = fieldview(data, r, ft)[j]
 
-@inline function slotget(data, i, specs::Tuple)
-    spec = first(specs)
-    inslot(eltype(data), i, spec[1], spec[2]) &&
-        return fieldview(data, i, flat_ft(eltype(data), spec[2]))
-    return slotget(data, i, Base.tail(specs))
-end
-@inline slotget(data, i, ::Tuple{}) = throw(BoundsError(data, i))
-
-@inline function slotset!(data, v, i, specs::Tuple)
-    spec = first(specs)
-    if inslot(eltype(data), i, spec[1], spec[2])
-        return setfield!(data, i, flat_ft(eltype(data), spec[2]), v)
+@inline function elementset!(x, v, i, offset, specs::Tuple)
+    data = getfield(x, :data)
+    slot, ft = first(specs)
+    n = fieldlength(eltype(data), slot, ft)
+    if offset < i <= offset + n
+        slotview(data, slot, ft)[i - offset] = v
+        return nothing
     end
-    return slotset!(data, v, i, Base.tail(specs))
+    return elementset!(x, v, i, offset + n, Base.tail(specs))
 end
-@inline slotset!(data, v, i, ::Tuple{}) = throw(BoundsError(data, i))
-
-@inline inslot(::Type{T}, i::Int, s::Int, ft) where {T} = s <= i < s + slotcount(T, ft)
-@inline inslot(::Type, i::Int, r::UnitRange{Int}, ft) = i in r
+@inline elementset!(x, v, i, offset, ::Tuple{}) = throw(BoundsError(x, i))
 
 ## Array interface
 Base.copy(x::CollectionVector) = attach(shapeof(x), copy(rawdata(x)))
@@ -519,7 +535,7 @@ end
 
 ## Display
 function Base.summary(io::IO, x::CollectionVector{T, S}) where {T, S}
-    print(io, length(getfield(x, :data)), "-element CollectionVector{", T,
+    print(io, length(x), "-element CollectionVector{", T,
         "} with fields ", keys(S))
 end
 

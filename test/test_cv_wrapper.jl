@@ -37,6 +37,8 @@ end
         sol_vector = solve(prob_vector, cv_wrapper(Rodas5P()); reltol = 1e-9)
         @test sol_vector.retcode == ReturnCode.Success
         @test sol_vector.u[end].z ≈ z0s .* exp(-2 + 3im) rtol = 1e-6
+        # `idxs` picks whole complex elements
+        @test sol_vector(0.5; idxs = 2) == sol_vector(0.5).z[2]
         # Plain complex field, unitful time: du.z is in s^-1
         rate!(du, u, p, t) = (du.z .= (-2 + 3im)u"s^-1" .* u.z; nothing)
         prob_rate = ODEProblem(rate!, CollectionVector(z = z0s), (0.0u"s", 1.0u"s"))

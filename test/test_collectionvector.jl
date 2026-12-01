@@ -120,6 +120,18 @@ end
     @test rawdata(x)[2] ≈ 0.5
     @test_throws Unitful.DimensionError x[1] = 1.0u"m"
     @test_throws BoundsError x[4]
+
+    # Elements are counted per field, a complex element once
+    y = CollectionVector(a = 4u"m", b = [2.5, 8]u"s", c = [3 + 4im, 20.1], d = 4.2)
+    @test length(y) == 6 && size(y) == (6,) && axes(y) == (Base.OneTo(6),)
+    @test length(rawdata(y)) == 8
+    @test y[1] === 4.0u"m" && y[3] === 8.0u"s"
+    @test y[4] === 3.0 + 4.0im && y[5] === 20.1 + 0.0im && y[6] === 4.2
+    @test collect(y) == [4.0u"m", 2.5u"s", 8.0u"s", 3.0 + 4.0im, 20.1 + 0.0im, 4.2]
+    @test collect(y) == [y[i] for i in eachindex(y)]
+    @test @inferred((v -> length(v))(y)) == 6
+    @test @inferred((v -> v[4])(y)) === 3.0 + 4.0im
+    @test @inferred((v -> v[1])(y)) === 4.0u"m"
 end
 
 @testset "CollectionVector: attach, rawdata, shapeof" begin
@@ -155,8 +167,8 @@ end
     @test eltype(rawdata(c)) == Float64
     @test shapeof(c) == (z = (1:4, HeterogeneousArrays.ComplexField(nothing)),
         r = (5, nothing), s = (6, HeterogeneousArrays.ComplexField(nothing)))
-    @test length(c) == 7                                            # flat indexing counts slots
-    @test eltype(c) == Float64
+    @test length(c) == 4                                            # flat indexing counts elements
+    @test eltype(c) == ComplexF64
 
     @test c.z isa Base.ReinterpretArray && c.z[2] === 3.0 + 4.0im
     @test c.r === 5.0                                               # not promoted to complex
@@ -170,9 +182,13 @@ end
     @test rawdata(c)[1:4] == [0.0, 1.0, 1.0, 0.0]
     c.s = 2.0 + 3im
     @test rawdata(c)[6:7] == [2.0, 3.0]
-    @test c[2] === 1.0 && c[7] === 3.0                              # raw parts through the flat face
-    c[2] = 9.0
+    @test c[1] === 0.0 + 1.0im && c[3] === 5.0 && c[4] === 2.0 + 3.0im
+    c[1] = 9.0im
     @test c.z[1] === 0.0 + 9.0im
+    c[4] = 5.0                                                      # real into complex
+    @test c.s === 5.0 + 0.0im
+    @test_throws InexactError c[3] = 1.0 + 1im                       # complex into real
+    c[4] = 2.0 + 3im
     @test NamedTuple(c).z isa Vector{ComplexF64}
     @test occursin("z = ComplexF64[0.0+9.0im, 1.0+0.0im]", sprint(show, MIME"text/plain"(), c))
     @test_throws DimensionMismatch c.z = [1.0 + 0im]
@@ -197,14 +213,18 @@ end
     @test @inferred((v -> v.z)(x)) === (1.0 + 2.0im)u"m"
     @test @inferred((v -> v.w[2])(x)) === (0.5 + 0.0im)u"s"
 
-    # Flat indexing reads and writes one real or imaginary part, with the field's unit
-    @test x[1] === 1.0u"m" && x[2] === 2.0u"m" && x[4] === -1.0u"s" && x[7] === 4.0u"mol"
-    x[2] = 50.0u"cm"
-    @test x.z === (1.0 + 0.5im)u"m"
-    @test_throws Unitful.DimensionError x[1] = 1.0u"s"
-    @test_throws Unitful.DimensionError x[1] = 1.0
-    # A plain complex field keeps raw parts through the flat face
-    @test CollectionVector(c = 1.0 + 2.0im)[2] === 2.0
+    # Flat indexing reads and writes whole elements, with the field's unit
+    @test length(x) == 4
+    @test x[1] === (1.0 + 2.0im)u"m" && x[3] === (0.5 + 0.0im)u"s" && x[4] === 4.0u"mol"
+    @test @inferred((v -> v[2])(x)) === (3.0 - 1.0im)u"s"
+    x[1] = (100.0 + 50.0im)u"cm"
+    @test x.z ≈ (1.0 + 0.5im)u"m"
+    x[3] = 2.0u"s"                                                  # real into complex
+    @test x.w[2] === (2.0 + 0.0im)u"s"
+    x[2] = (3.0 - 1im)u"s"
+    @test_throws Unitful.DimensionError x[1] = (1.0 + 1im)u"s"
+    @test_throws Unitful.DimensionError x[1] = 1.0 + 1im
+    @test CollectionVector(c = 1.0 + 2.0im)[1] === 1.0 + 2.0im
 
     # Property assignment converts units, or throws for a wrong dimension
     x.z = (100.0 + 50.0im)u"cm"
@@ -244,7 +264,8 @@ end
     # Every write form converts the value into the field's element type, or throws
     x = CollectionVector(r = 1.0, z = [1.0 + 2im, 3.0 + 4im], pos = [1.0, 2.0]u"m")
     @test_throws Unitful.DimensionError x.r = 1.0u"m"
-    @test_throws Unitful.DimensionError x[2] = 1.0u"m"               # raw slot of a complex element
+    @test_throws Unitful.DimensionError x[2] = 1.0u"m"
+    @test_throws Unitful.DimensionError x[4] = 1.0u"s"
     @test_throws InexactError x.r = 1.0 + 2im
     x.r = 2.0u"m" / 1.0u"cm"
     @test x.r ≈ 200.0                # dimensionless quantity
@@ -267,9 +288,9 @@ end
     # An element occupies one slot per component
     t = CollectionVector(a = [Triple(1.0, 2.0, 3.0), Triple(4.0, 5.0, 6.0)], b = 7.0)
     @test rawdata(t) == 1.0:7.0
-    @test length(t) == 7
+    @test length(t) == 3
     @test t.a[2] === Triple(4.0, 5.0, 6.0)
-    @test t[5] === 5.0                                              # raw slot inside an element
+    @test t[2] === Triple(4.0, 5.0, 6.0) && t[3] === 7.0
     t.a[1] = Triple(0.0, 0.0, 0.0)
     @test rawdata(t)[1:3] == zeros(3)
     @test attach(shapeof(t), rawdata(t)) == t
@@ -345,6 +366,7 @@ end
     end
     @test copy(x) == x
     @test rawdata(zero(x)) == zeros(11)
+    @test length(x) == 9
     @test zero(x).a == [0.0, 0.0]u"m" && zero(x).e == [0.0 + 0.0im, 0.0 + 0.0im]
 
     # copyto! between vectors of the same shape, also across storage types
@@ -382,12 +404,12 @@ end
 end
 
 @testset "CollectionVector: iteration" begin
-    # Iteration is the AbstractArray default (eachindex + getindex): it walks the raw
-    # storage vector slot by slot
+    # Iteration is the AbstractArray default (eachindex + getindex): it walks the elements
+    # of the fields in order
     x = CollectionVector(a = [1.0, 2.0]u"m", b = 3.0u"s", c = [4.0 + 5.0im])
     @test collect(x) == [x[i] for i in eachindex(x)]
-    @test collect(x) == [1.0u"m", 2.0u"m", 3.0u"s", 4.0, 5.0]
-    @test length(x) == 5 && eltype(x) === Unitful.Quantity{Float64}
+    @test collect(x) == [1.0u"m", 2.0u"m", 3.0u"s", 4.0 + 5.0im]
+    @test length(x) == 4
 
     # With a single unit the element type is concrete and element loops are inferred
     u = CollectionVector(a = [1.0, 2.0]u"m", b = 3.0u"m")

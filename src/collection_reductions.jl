@@ -57,7 +57,8 @@ complex field rather than their raw parts. The fields are tested in order and th
 at the first field that decides the result. `f` must return a `Bool`.
 
 Only `dims = :` is supported. Any other `dims` throws an `ArgumentError`.
-`any(x)` and `all(x)` without a predicate are Base's methods, which test the storage slots.
+`any(x)` and `all(x)` without a predicate are Base's methods, which iterate over the
+elements through flat indexing.
 """
 function Base.any(f::F, x::CollectionVector{T, S}; dims::D = :) where {
         F <: Function, T, S, D}

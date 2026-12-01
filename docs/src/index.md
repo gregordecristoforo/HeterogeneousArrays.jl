@@ -84,7 +84,7 @@ We are actively working on extending compatibility to stiff solvers in future re
 
 `CollectionVector` stores all fields in one flat vector of plain numbers. Field names, slots and units are part of the type: reading a field attaches its unit, and writing a field converts into it or throws a `DimensionError`.
 
-Use `CollectionVector` when the whole state must also be available as one plain vector: `rawdata(x)` is an ordinary `Vector{Float64}` (or `Vector{Float32}`, a vector of `ForwardDiff.Dual`s, ...) that can be passed to code that knows nothing about fields or units, and `attach` turns such a vector back into a `CollectionVector` without copying. Complex fields are stored as pairs of real numbers, so that code only sees real numbers.
+Use `CollectionVector` when the whole state must also be available as one plain vector: `rawdata(x)` is an ordinary `Vector{Float64}` (or `Vector{Float32}`, a vector of `ForwardDiff.Dual`s, ...) that can be passed to code that knows nothing about fields or units, and `attach` turns such a vector back into a `CollectionVector` without copying. Complex fields are stored as pairs of real numbers, so that code only sees real numbers. Flat indexing `x[i]` and `length(x)` count elements, a complex number being one element, whereas `rawdata(x)` has one entry per storage slot (so 2 per complex number).
 
 Use `HeterogeneousVector` when the fields must keep their own types: there each field is a separate object of any type (an `Int` field stays an `Int`, and `BigFloat` works), while a `CollectionVector` converts all fields to a single `isbits` number type.
 

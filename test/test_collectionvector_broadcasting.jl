@@ -171,9 +171,16 @@ end
     u .= v
     @test u.a == [1.0, 2.0] && u.b === 3.0
     @test rawdata(u .* [10.0, 20.0, 30.0]) == [10.0, 40.0, 90.0]
-    z = CollectionVector(c = [1.0 + 2im], b = 1.0)
-    @test_throws "Cannot broadcast field 'c' with an ordinary array: its elements occupy more than one storage slot each" z .*
-                                                                                                                          v
+    # An ordinary array has one element per element, whatever the slots per element
+    z = CollectionVector(c = [1.0 + 2im, 3.0 - 1im], b = 1.0) # 3 elements, 5 slots
+    zv = @inferred(((z, v) -> z .* v)(z, v))
+    @test zv.c == [1.0 + 2im, 6.0 - 2im] && zv.b === 3.0
+    @test length(rawdata(zv)) == 5
+    z .= [1im, 2.0, 3.0]
+    @test z.c == [0.0 + 1im, 2.0 + 0im] && z.b === 3.0
+    @test_throws DimensionMismatch z .+ [1.0, 2.0, 3.0, 4.0, 5.0] # trying to fit 5 elements into 3 does not work
+    q = CollectionVector(s = (1.0 + 1im)u"m", w = [2.0 - 1im, 0.5im]u"s")
+    @test (q .* [2.0, 1.0, 1im]) == CollectionVector(s = (2.0 + 2im)u"m", w = [2.0 - 1im, -0.5 + 0im]u"s")
     # Unit-free values do not convert into quantities
     x = CollectionVector(a = [0.0, 0.0]u"m", b = 0.0u"m")
     @test_throws "Field 'a': broadcasting into elements of type" x .= v
@@ -193,13 +200,18 @@ end
     @test r == [2.0, 3.0, 3.0]
     @test_throws Unitful.DimensionError r .= x .- y
     @test_throws DimensionMismatch zeros(4) .= ustrip.(x .- y)
-    # The destination is laid out like the result, which must have as many slots as the input
-    z = CollectionVector(c = [1.0 + 2im], b = 1.0)
-    @test_throws "Destination has length 3, the broadcast result has 2 storage slots" (zeros(3) .= abs.(z))
-    r = CollectionVector(a = [1.0, 2.0], b = 3.0)
-    @test_throws "Destination has length 3, the broadcast result has 6 storage slots" (zeros(3) .= r .+
-                                                                                                   0im)
-    @test_throws "Cannot broadcast field 'c' with an ordinary array" (zeros(3) .= z .* 1)
+    # The destination has one element per element, in the order of flat indexing
+    z = CollectionVector(c = [3.0 + 4im], b = 1.0) # 2 elements, 3 slots
+    r = zeros(2)
+    r .= abs.(z)
+    @test r == [5.0, 1.0]
+    rc = zeros(ComplexF64, 2)
+    rc .= z .* 1im
+    @test rc == [-4.0 + 3im, 1im]
+    @test_throws InexactError (zeros(2) .= z .* 1)
+    @test_throws "Destination has length 3, the broadcast result has 2 elements" copyto!(
+        zeros(3), Broadcast.instantiate(Broadcast.broadcasted(abs, z)))
+    @test_throws DimensionMismatch (zeros(3) .= abs.(z))
     # The destination may be the storage of an input: arguments that alias it are read in
     # full before any field is written (otherwise `b` would read the new value of `a[1]`)
     w = CollectionVector(a = [1.0, 2.0], b = 3.0)

@@ -32,8 +32,11 @@ HeterogeneousArrays.cv_wrapper(alg = nothing) = CVWrapper(alg)
 Base.show(io::IO, w::CVWrapper) = print(io, "cv_wrapper(", something(w.alg, ""), ")")
 
 # DiffEqBase checks these traits on the unitful problem before calling `__solve`:
-# without the first it would reject the Quantity `tspan`.
+# without `allows_arbitrary_number_types` it would reject the Quantity `tspan`, and without
+# `allowscomplex` it would reject a CollectionVector with a complex field (complex `eltype`).
+# The wrapped algorithm only sees the real storage.
 SciMLBase.allows_arbitrary_number_types(::CVWrapper) = true
+SciMLBase.allowscomplex(::CVWrapper) = true
 SciMLBase.isadaptive(w::CVWrapper) = w.alg === nothing || SciMLBase.isadaptive(w.alg)
 
 ## Units

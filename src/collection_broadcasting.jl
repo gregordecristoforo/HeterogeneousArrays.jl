@@ -6,9 +6,9 @@ Broadcast style of a `CollectionVector` with field names `Names`.
 A broadcast involving a `CollectionVector` is evaluated field by field: every
 `CollectionVector` in the expression is replaced by one of its fields (the view returned by
 `getproperty`) and the function is broadcast over that field. Scalars, `Ref`s and
-0-dimensional arrays are passed unchanged. An ordinary 1D array is split into the slot
-segments of the fields, so it needs one element per storage slot, and fields whose
-elements occupy several slots each (e.g. complex fields) are rejected.
+0-dimensional arrays are passed unchanged. An ordinary 1D array is split into the
+segments of the fields, so it needs one element per element of the `CollectionVector`
+(see `length`), whatever the number of storage slots per element.
 
 `CollectionVector`s with the same field names combine even if their units, storage types or
 field lengths differ; mismatches are reported when the broadcast is evaluated. Different
@@ -72,18 +72,18 @@ function mixedcontainers(cvnames, hvnames)
                   "HeterogeneousVector (fields $hvnames)")
 end
 
-# Zero-based segment of each field in the storage of a CollectionVector of storage type `T`
-# and shape `S`, which partitions ordinary 1D arrays in a broadcast: an `Int` for a scalar
-# field, a `UnitRange` for an array field, and `nothing` for a field whose elements occupy
-# several slots each.
+# Zero-based segment of each field in the flat (element) indexing of a CollectionVector of
+# storage type `T` and shape `S`, which partitions ordinary 1D arrays in a broadcast: an
+# `Int` for a scalar field and a `UnitRange` for an array field.
 @inline function segments(::Type{T}, S::NamedTuple) where {T}
-    NamedTuple{keys(S)}(segmentlist(T, values(S)))
+    NamedTuple{keys(S)}(segmentlist(T, values(S), 0))
 end
-@inline segmentlist(::Type, ::Tuple{}) = ()
-@inline function segmentlist(::Type{T}, specs::Tuple) where {T}
+@inline segmentlist(::Type, ::Tuple{}, offset) = ()
+@inline function segmentlist(::Type{T}, specs::Tuple, offset) where {T}
     slot, ft = first(specs)
-    segment = slotcount(T, ft) == 1 ? slot .- 1 : nothing
-    return (segment, segmentlist(T, Base.tail(specs))...)
+    n = fieldlength(T, slot, ft)
+    segment = slot isa Int ? offset : offset:(offset + n - 1)
+    return (segment, segmentlist(T, Base.tail(specs), offset + n)...)
 end
 
 # Storage type and field type of one field of the result, as a pair `(R, ft)`, from the
@@ -151,10 +151,6 @@ end
     n = slotcount(Tnew, ftnew) * fieldlength(T, slot, ft)
     spec = (resultslot(slot, offset, n), ftnew)
     return (spec, resultspecs(Tnew, T, Base.tail(specs), Base.tail(rs), offset + n)...)
-end
-@inline fieldlength(::Type, ::Int, ft) = 1
-@inline function fieldlength(::Type{T}, r::UnitRange{Int}, ft) where {T}
-    length(r) ÷ slotcount(T, ft)
 end
 @inline resultslot(::Int, offset, n) = offset + 1
 @inline resultslot(::UnitRange{Int}, offset, n) = (offset + 1):(offset + n)
@@ -236,8 +232,8 @@ partly written. If no field fails on re-evaluation, the original error is rethro
 
 Arguments that may share memory with `dest`, other than `dest` itself, are copied first, so
 the right-hand side is read in full before any field is written. Ordinary 1D arrays are split
-by the slot layout of a `CollectionVector` in the broadcast, or by that of `dest` when the
-broadcast contains none.
+into the field segments of a `CollectionVector` in the broadcast, or of `dest` when the
+broadcast contains none, with one array element per `CollectionVector` element.
 """
 function Base.copyto!(dest::CollectionVector{<:Any, S},
         bc::Broadcast.Broadcasted{CollectionVectorStyle{Names}}) where {S, Names}
@@ -298,41 +294,32 @@ end
 
 Evaluate a broadcast into an ordinary vector `dest`, as in `r .= ustrip.(x .- y)`.
 
-`dest` is laid out like the storage of the out-of-place result (see `copy`): each field's
-results go to that field's slots in the result's layout. Elements are converted into
-`eltype(dest)`, so a dimensionful result throws a `Unitful.DimensionError` for a
-`Vector{Float64}` destination. A field whose result elements occupy several slots each, such
-as a complex field, throws an `ArgumentError` naming the field.
-
-`dest` must have one element per storage slot of the result. With `.=`, Base also checks
-`dest` against the length of the `CollectionVector` arguments, so the result must have as
-many slots as the input. Otherwise a `DimensionMismatch` is thrown.
-
-As for `copy`, the first element of a field is computed twice when inference does not give a
-concrete result type for it.
+`dest` has one element per element of the `CollectionVector` arguments, in the order of
+flat indexing: each field's results go to that field's segment of `dest`. Elements are
+converted into `eltype(dest)`, so for a `Vector{Float64}` destination, a dimensionful result
+would throws a `Unitful.DimensionError`, and a complex result with a nonzero imaginary part
+would throw an `InexactError`. A `dest` of another length throws a `DimensionMismatch`.
 """
 @inline Base.@constprop :aggressive function Base.copyto!(dest::AbstractVector,
         bc::Broadcast.Broadcasted{CollectionVectorStyle{Names}}) where {Names}
     cv = find_container(bc)
-    T, S = eltype(rawdata(cv)), shapeof(cv)
-    Tnew, Snew = resultshape(T, S, bc)
-    n = shape_length(Tnew, Snew)
-    length(dest) == n || throw(DimensionMismatch(
-        "Destination has length $(length(dest)), the broadcast result has $n storage slots"))
+    length(dest) == length(cv) || throw(DimensionMismatch(
+        "Destination has length $(length(dest)), the broadcast result has $(length(cv)) elements"))
     bcu = unaliasargs(dest, bc)
-    segs, destsegs = segments(T, S), segments(Tnew, Snew)
-    storesegments!(dest, bcu, segs, destsegs, valnames(Val(Names)))
+    segs = segments(eltype(rawdata(cv)), shapeof(cv))
+    storesegments!(dest, bcu, segs, valnames(Val(Names)))
     return dest
 end
 
-@inline storesegments!(dest, bc, segs, destsegs, ::Tuple{}) = nothing
-@inline function storesegments!(dest, bc, segs, destsegs, names::Tuple)
-    storesegment!(dest, bc, segs, destsegs, first(names))
-    return storesegments!(dest, bc, segs, destsegs, Base.tail(names))
+@inline storesegments!(dest, bc, segs, ::Tuple{}) = nothing
+@inline function storesegments!(dest, bc, segs, names::Tuple)
+    storesegment!(dest, bc, segs, first(names))
+    return storesegments!(dest, bc, segs, Base.tail(names))
 end
-@inline function storesegment!(dest, bc, segs, destsegs, ::Val{name}) where {name}
-    bcf = unpack_broadcast(bc, Val(name), getfield(segs, name))
-    Broadcast.materialize!(segmentview(dest, getfield(destsegs, name), name), bcf)
+@inline function storesegment!(dest, bc, segs, ::Val{name}) where {name}
+    seg = getfield(segs, name)
+    bcf = unpack_broadcast(bc, Val(name), seg)
+    Broadcast.materialize!(segmentview(dest, seg, name), bcf)
     return nothing
 end
 
@@ -345,7 +332,8 @@ the field-wise broadcast `f.(x, ys...)`.
 
 Fields of different lengths throw a `DimensionMismatch` rather than being truncated to the
 shortest argument as in Base's `map`. Different field names throw an `ArgumentError`. A call
-with a plain vector among the arguments does not reach this method and works slot by slot.
+with a plain vector among the arguments does not reach this method and works element by
+element through flat indexing.
 """
 function Base.map(f, x::CollectionVector, ys::CollectionVector...)
     Broadcast.materialize(Broadcast.broadcasted(f, x, ys...))
@@ -358,14 +346,12 @@ Store the field-wise result of `map(f, x, ys...)` in `dest`, as `dest .= f.(x, y
 does.
 
 For a `CollectionVector` `dest`, each field's results are converted into the element type
-of that field of `dest`. For a plain vector `dest`, the results are laid out like the
-storage of the out-of-place result, so `dest` needs one element per storage slot of the
-result.
+of that field of `dest`. For a plain vector `dest`, the results are stored in the order of
+flat indexing and converted into `eltype(dest)`.
 
-As with `.=`, `dest` must have as many storage slots as the `CollectionVector` arguments,
+As with `.=`, `dest` must have as many elements as the `CollectionVector` arguments,
 otherwise a `DimensionMismatch` is thrown rather than stopping at the shortest argument as
-Base's `map!` does. A function that changes the number of slots per element, such as `abs`
-on a complex field, therefore works with `map` but not with `map!`.
+Base's `map!` does.
 """
 function Base.map!(f, dest::CollectionVector, x::CollectionVector, ys::CollectionVector...)
     Broadcast.materialize!(dest, Broadcast.broadcasted(f, x, ys...))

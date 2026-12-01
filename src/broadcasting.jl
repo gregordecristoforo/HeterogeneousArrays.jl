@@ -161,14 +161,8 @@ segment(::Ref, s, e) = s
 segment(::AbstractArray, s, e) = s:e
 
 # The part of an ordinary 1D array that belongs to field `name`. `segment` is zero-based and
-# is offset by the array's first index. A segment of `nothing` marks a field whose elements
-# occupy several storage slots each (e.g. a complex field): its elements cannot be paired
-# with the slots of an ordinary array and the broadcast is rejected.
+# is offset by the array's first index.
 segmentview(arr, segment, name) = view(arr, firstindex(arr) .+ segment)
-function segmentview(arr, ::Nothing, name)
-    throw(ArgumentError("Cannot broadcast field '$name' with an ordinary array: its " *
-                        "elements occupy more than one storage slot each"))
-end
 
 # Bookkeeping for one (possibly nested) broadcast while `unpack_broadcast` walks the tree.
 mutable struct BcInfo

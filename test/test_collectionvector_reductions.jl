@@ -34,16 +34,19 @@ end
     dest = CollectionVector(θ = 0.0u"°", pos = [0.0, 0.0]u"cm")
     @test map!(+, dest, x, y) === dest
     @test rawdata(dest) ≈ [rad2deg(0.3), 400.0, 600.0]
-    # Into a plain vector laid out like the result's storage]
+    # Into a plain vector, in the order of flat indexing
     v = zeros(3)
     map!(ustrip, v, x)
     @test v == [0.1, 1.0, 2.0]
     @test_throws DimensionMismatch map!(ustrip, zeros(4), x)
-    # As with `.=`, the destination needs the slot count of the arguments, so a function
-    # that changes the slots per element does not work with `map!`
-    z = CollectionVector(z = [1.0 + 2im, 3.0 - 1im])
-    @test_throws DimensionMismatch map!(abs, zeros(2), z)
+    # As with `.=`, the destination needs one element per element of the arguments
+    z = CollectionVector(z = [3.0 + 4im, 0.0 - 1im])
+    @test map!(abs, zeros(2), z) == [5.0, 1.0]
     @test_throws DimensionMismatch map!(abs, zeros(4), z)
+    # A complex field of the destination taking a real result
+    zd = zero(z)
+    map!(abs, zd, z)
+    @test zd.z == [5.0 + 0im, 1.0 + 0im]
 end
 
 @testset "CollectionVector mapreduce is field-wise" begin
@@ -98,9 +101,13 @@ end
     @test_throws ArgumentError all(isnan, x; dims = 1)
 end
 
-@testset "CollectionVector iteration stays slot-wise" begin
+@testset "CollectionVector iteration is element-wise" begin
     z = CollectionVector(z = [1.0 + 2im, 3.0 - 1im], r = 2.0u"m")
-    @test length(z) == 5
-    @test length(collect(z)) == 5
-    @test collect(z)[1:4] == [1.0, 2.0, 3.0, -1.0]
+    @test length(z) == 3
+    @test collect(z) == [1.0 + 2im, 3.0 - 1im, 2.0u"m"]
+    # Base's reductions over the elements agree with the field-wise ones
+    c = CollectionVector(a = 1.0 + 2im, b = [3.0, 4im], d = 5.0)
+    @test sum(c) == sum(collect(c)) == 9.0 + 6im
+    cu = CollectionVector(a = (1.0 + 2im)u"m", b = [3.0, 4im]u"m")
+    @test sum(cu) == sum(collect(cu)) == (4.0 + 6im)u"m"
 end

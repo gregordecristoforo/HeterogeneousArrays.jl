@@ -15,7 +15,8 @@ module HeterogeneousArraysSciMLBaseExt
 # Notation: SU = shape of u (`shapeof(u0)`: field names, storage slots and units),
 # SD = shape of du (units of u divided by the time unit), tu = time unit.
 
-using HeterogeneousArrays: HeterogeneousArrays, CollectionVector, ComplexField, rawdata, attach, shapeof
+using HeterogeneousArrays: HeterogeneousArrays, CollectionVector, ComplexField, rawdata,
+                           attach, shapeof
 using SciMLBase: SciMLBase
 using Unitful: Unitful, NoUnits, unit, ustrip, dimension
 
@@ -49,7 +50,9 @@ time_unit(::Real) = NoUnits
 # is computed at compile time. A dimensionless result is stored as a plain number
 # (`nothing`), as in the constructor.
 derivative_shape(SU, tu, n = 1) = derivative_shape(SU, tu, Val(n))
-derivative_shape(SU, tu, ::Val{n}) where {n} = map(((slot, ft),) -> (slot, dunit(ft, tu^n)), SU)
+function derivative_shape(SU, tu, ::Val{n}) where {n}
+    map(((slot, ft),) -> (slot, dunit(ft, tu^n)), SU)
+end
 dunit(ft::Unitful.Units, d) = plain(ft / d)
 dunit(::Nothing, d) = plain(inv(d))
 dunit(cf::ComplexField, d) = ComplexField(dunit(cf.ft, d))

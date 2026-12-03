@@ -22,7 +22,8 @@ end
         complex_rhs(u, p, t) = CollectionVector(z = (-2 + 3im) * u.z)
         z0 = 1.0 + 2.0im
         for rhs in (complex_rhs!, complex_rhs)
-            f = rhs === complex_rhs! ? ODEFunction{true, SciMLBase.FullSpecialize}(rhs) : rhs
+            f = rhs === complex_rhs! ? ODEFunction{true, SciMLBase.FullSpecialize}(rhs) :
+                rhs
             prob_complex = ODEProblem(f, CollectionVector(z = z0), (0.0, 1.0))
             sol_complex = solve(prob_complex, cv_wrapper(Rodas5P()); reltol = 1e-9)
             @test sol_complex.retcode == ReturnCode.Success
@@ -66,7 +67,8 @@ end
         tspan = (0.0u"s", 0.01u"s")
         tol = (z = 1e-10u"m",)
         dual_z = Unitful.Quantity{<:Complex{<:ForwardDiff.Dual}}
-        for (alg, uses_duals) in ((Rodas5P(), true), (Rodas5P(autodiff = AutoFiniteDiff()), false))
+        for (alg, uses_duals) in ((Rodas5P(), true), (
+            Rodas5P(autodiff = AutoFiniteDiff()), false))
             empty!(seen)
             prob = ODEProblem(quadratic_rhs!, CollectionVector(z = z0), tspan, p)
             sol = solve(prob, cv_wrapper(alg); reltol = 1e-9, abstol = tol)
@@ -161,7 +163,8 @@ end
         loose = solve_with((z = 1e-4u"m",))
         tight = solve_with((z = 1e-10u"m",))
         tight_imaginary_part = solve_with((z = (1e-4 + 1e-10im)u"m",))
-        @test loose.retcode == tight.retcode == tight_imaginary_part.retcode == ReturnCode.Success
+        @test loose.retcode == tight.retcode == tight_imaginary_part.retcode ==
+              ReturnCode.Success
         @test abs(loose.u[end].z - z0 * exp(-10)) < 1e-3u"m"
         @test abs(tight.u[end].z - z0 * exp(-10)) < 1e-8u"m"
         @test length(loose.t) < length(tight_imaginary_part.t) <= length(tight.t)

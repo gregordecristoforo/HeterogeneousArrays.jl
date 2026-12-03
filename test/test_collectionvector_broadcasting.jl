@@ -180,7 +180,8 @@ end
     @test z.c == [0.0 + 1im, 2.0 + 0im] && z.b === 3.0
     @test_throws DimensionMismatch z .+ [1.0, 2.0, 3.0, 4.0, 5.0] # trying to fit 5 elements into 3 does not work
     q = CollectionVector(s = (1.0 + 1im)u"m", w = [2.0 - 1im, 0.5im]u"s")
-    @test (q .* [2.0, 1.0, 1im]) == CollectionVector(s = (2.0 + 2im)u"m", w = [2.0 - 1im, -0.5 + 0im]u"s")
+    @test (q .* [2.0, 1.0, 1im]) ==
+          CollectionVector(s = (2.0 + 2im)u"m", w = [2.0 - 1im, -0.5 + 0im]u"s")
     # Unit-free values do not convert into quantities
     x = CollectionVector(a = [0.0, 0.0]u"m", b = 0.0u"m")
     @test_throws "Field 'a': broadcasting into elements of type" x .= v

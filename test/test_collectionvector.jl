@@ -234,7 +234,8 @@ end
     # Construction converts array elements into the unit of the first, or throws
     y = CollectionVector(z = [(1.0 + 1im)u"m", (100.0 + 0im)u"cm"])
     @test y.z == [1.0 + 1im, 1.0 + 0im]u"m"
-    @test_throws "Field 'z': element 2" CollectionVector(z = [(1.0 + 1im)u"m", (1.0 + 0im)u"s"])
+    @test_throws "Field 'z': element 2" CollectionVector(z = [
+        (1.0 + 1im)u"m", (1.0 + 0im)u"s"])
 
     # Dual storage, as during ForwardDiff
     xd = attach(shapeof(x), ForwardDiff.Dual.(rawdata(x), 1.0))

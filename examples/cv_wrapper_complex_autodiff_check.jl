@@ -32,8 +32,9 @@ function exact_jacobian(z, p)
 end
 
 # One row per storage slot, one column per ForwardDiff partial.
-partials_matrix(x) =
+function partials_matrix(x)
     [ForwardDiff.partials(xi, j) for xi in x, j in 1:ForwardDiff.npartials(first(x))]
+end
 
 # What the right-hand side observes when it is called with Dual-valued states.
 calls = (dual = Ref(0), seeded = falses(2), max_jacobian_error = Ref(0.0))

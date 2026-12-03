@@ -12,7 +12,7 @@
 # CollectionVector, while the ODE function, tolerances, times and solution all keep their
 # units.
 #
-# Run from the repository root with:  julia --project=examples examples/stiff_kinetics_cv_wrapper.jl
+# Run from the repository root with:  julia --project=examples experiments/stiff_kinetics_cv_wrapper.jl
 
 using HeterogeneousArrays
 using Unitful

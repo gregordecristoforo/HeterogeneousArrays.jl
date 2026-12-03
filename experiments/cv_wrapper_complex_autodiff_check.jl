@@ -1,7 +1,7 @@
 # Check ForwardDiff through a complex quantity field of a CollectionVector and cv_wrapper.
 #
 # Run from the repository root with:
-#   julia --project=examples examples/cv_wrapper_complex_autodiff_check.jl
+#   julia --project=examples experiments/cv_wrapper_complex_autodiff_check.jl
 #
 # z = x + iy occupies two real storage slots. ForwardDiff differentiates those real slots,
 # while the ODE operates on a quantity whose value is a Complex{Dual}. For this holomorphic

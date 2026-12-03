@@ -14,7 +14,7 @@
 #   3. An ODE function that cannot handle Duals: with ForwardDiff the solve must fail,
 #      because a silent fallback would make it succeed.
 #
-# Run from the repository root with:  julia --project=examples examples/cv_wrapper_autodiff_check.jl
+# Run from the repository root with:  julia --project=examples experiments/cv_wrapper_autodiff_check.jl
 
 using HeterogeneousArrays
 using HeterogeneousArrays: rawdata

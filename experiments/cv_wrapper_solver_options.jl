@@ -8,7 +8,7 @@
 #   - `step_limiter!` / `stage_limiter!` are called with the raw state: a plain Vector of
 #     numbers in the units of u0, and a plain time in the unit of tspan.
 #
-# Run from the repository root with:  julia --project=examples examples/cv_wrapper_solver_options.jl
+# Run from the repository root with:  julia --project=examples experiments/cv_wrapper_solver_options.jl
 
 using HeterogeneousArrays
 using HeterogeneousArrays: rawdata

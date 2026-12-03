@@ -12,13 +12,16 @@ module HeterogeneousArraysSciMLBaseExt
 #   3. return the solution with the units attached again: an `ODESolution` on the user's
 #      problem, interpolated through `CVInterpolation`.
 #
-# Notation: SU = shape of u (`shapeof(u0)`: field names, storage slots and units),
-# SD = shape of du (units of u divided by the time unit), tu = time unit.
+# Notation:
+# SU = shape of u (`shapeof(u0)`: field names, storage slots and field types),
+# SD = shape of du (field types of u divided by the field type of time),
+# tft = field type of the time (`field_type(t)`: its unit, or `nothing` for a plain number).
 
 using HeterogeneousArrays: HeterogeneousArrays, CollectionVector, ComplexField, rawdata,
-                           attach, shapeof
+                           attach, shapeof, is_storable, rawtype, field_type, elementtype,
+                           slotcount, stripelement, attachelement
 using SciMLBase: SciMLBase
-using Unitful: Unitful, NoUnits, unit, ustrip, dimension
+using Unitful: Unitful
 
 ## The wrapper type: only marks "solve on the raw storage" and holds the real algorithm
 ## (`nothing` = default algorithm).
@@ -40,41 +43,56 @@ SciMLBase.allows_arbitrary_number_types(::CVWrapper) = true
 SciMLBase.allowscomplex(::CVWrapper) = true
 SciMLBase.isadaptive(w::CVWrapper) = w.alg === nothing || SciMLBase.isadaptive(w.alg)
 
-## Units
+## Field types of the time and of the derivatives
 
-time_unit(t::Unitful.AbstractQuantity) = unit(t)
-time_unit(::Real) = NoUnits
+# The time is stored like a single-slot element (a real number or a real quantity), so it
+# converts to and from its raw number with `stripelement`/`attachelement`.
+function time_field_type(t)
+    is_storable(typeof(t)) && slotcount(float(rawtype(typeof(t))), field_type(t)) == 1 ||
+        throw(ArgumentError("cv_wrapper: the time must be a real number or a real " *
+                            "quantity, got $t of type $(typeof(t))"))
+    return field_type(t)
+end
 
-# Shape of the n-th time derivative of u: same slots, each unit divided by tu^n. The type
-# of `tu^n` depends on the value of `n`, so `n` enters through a `Val` and the whole map
-# is computed at compile time. A dimensionless result is stored as a plain number
-# (`nothing`), as in the constructor.
-derivative_shape(SU, tu, n = 1) = derivative_shape(SU, tu, Val(n))
-function derivative_shape(SU, tu, ::Val{n}) where {n}
-    map(((slot, ft),) -> (slot, dunit(ft, tu^n)), SU)
+# Shape of the n-th time derivative of u: same slots, the field type of each element divided
+# by that of the time, n times. The result type of `^n` depends on the value of `n`, so `n`
+# enters through a `Val` and the whole map is computed at compile time.
+derivative_shape(SU, tft, n = 1) = derivative_shape(SU, tft, Val(n))
+function derivative_shape(SU, tft, ::Val{n}) where {n}
+    map(((slot, ft),) -> (slot, derivative_field_type(ft, tft, Val(n))), SU)
 end
-dunit(ft::Unitful.Units, d) = plain(ft / d)
-dunit(::Nothing, d) = plain(inv(d))
-dunit(cf::ComplexField, d) = ComplexField(dunit(cf.ft, d))
-plain(u) = u == NoUnits ? nothing : u
+# The field type is that of an element divided by a time to the n-th power. The number type
+# used for the division (`Float64`) does not affect the resulting field type. A
+# dimensionless result is a plain number (`nothing`), as in the constructor.
+function derivative_field_type(ft, tft, ::Val{n}) where {n}
+    q = oneunit(elementtype(Float64, ft)) / oneunit(elementtype(Float64, tft))^n
+    is_storable(typeof(q)) || throw(ArgumentError(
+        "cv_wrapper: a field of type $ft has a time derivative of type $(typeof(q)), " *
+        "which CollectionVector cannot store"))
+    return field_type(q)
+end
 
-# A time (or collection of times) as plain number(s) in the unit `tu`. Throws if the
-# dimension does not match `tspan`; `name` is the keyword argument, for the error message.
-function strip_time(tu, x, name)
-    dimension(x) == dimension(tu) || throw(ArgumentError(
-        "cv_wrapper: `$name` is $x, but `tspan` has unit $tu. They must have the same dimension."))
-    return float(ustrip(tu, x))
+# A time (or collection of times) as plain floating-point number(s) in the field type `tft`
+# of `tspan`. `name` is the keyword argument, for the error message.
+function strip_time(tft, x, name)
+    try
+        return stripelement(float(rawtype(typeof(x))), tft, x)
+    catch e
+        throw(ArgumentError("cv_wrapper: `$name` is $x, which cannot be converted to " *
+                            "the time of `tspan` (unit: $(something(tft, "none"))). " *
+                            "Cause: $(sprint(showerror, e))"))
+    end
 end
-function strip_time(tu, x::Union{AbstractArray, Tuple}, name)
-    map(xi -> strip_time(tu, xi, name), x)
+function strip_time(tft, x::Union{AbstractArray, Tuple}, name)
+    map(xi -> strip_time(tft, xi, name), x)
 end
-strip_time(tu, ::Nothing, name) = nothing
+strip_time(tft, ::Nothing, name) = nothing
 
 ## The ODE function on raw storage
 #
-# Callable struct with the shapes and the time unit as type parameters, so `attach` is
-# resolved at compile time: wrapping the solver's arrays costs nothing and allocates
-# nothing, and this also works for ForwardDiff.Dual arrays (autodiff Jacobians)
+# Callable struct with the shapes and the field type of the time as type parameters, so
+# `attach` is resolved at compile time: wrapping the solver's arrays costs nothing and
+# allocates nothing, and this also works for ForwardDiff.Dual arrays (autodiff Jacobians)
 
 struct RawRHS{IIP, SU, SD, F, TU} <: Function
     f::F    # the user's ODE function
@@ -83,14 +101,14 @@ end
 # In-place: the user writes into a unitful view of the solver's `du`. Compatible units are
 # converted on assignment, a wrong dimension throws a DimensionError.
 function (r::RawRHS{true, SU, SD, F, TU})(du, u, p, t) where {SU, SD, F, TU}
-    r.f(attach(SD, du), attach(SU, u), p, t * TU)
+    r.f(attach(SD, du), attach(SU, u), p, attachelement(TU, t))
     return nothing
 end
 # Out-of-place: pass through f's own storage when it already has the shape and units of SD;
 # otherwise copy into SD, which converts units and checks the fields. Pass-through is what a
 # plain out-of-place function already promises (fresh vector per call, solver owns it).
 function (r::RawRHS{false, SU, SD, F, TU})(u, p, t) where {SU, SD, F, TU}
-    du = r.f(attach(SU, u), p, t * TU)
+    du = r.f(attach(SU, u), p, attachelement(TU, t))
     data = rawdata(du)
     if shapeof(du) == SD && typeof(data) === typeof(u)
         return data  # f's own storage is already what the solver expects
@@ -131,7 +149,7 @@ bothparts(v::AbstractArray) = map(bothparts, v)
 bothparts(v::Union{Real, Unitful.AbstractQuantity{<:Real}}) = v * (1 + im)
 bothparts(v) = v
 
-function raw_kwargs(SU, u0raw, tu; kwargs...)
+function raw_kwargs(SU, u0raw, tft; kwargs...)
     kw = Dict{Symbol, Any}(kwargs)
     # Callbacks would be called with the raw integrator (no units): refuse them for now.
     cb = get(kw, :callback, nothing)
@@ -140,8 +158,10 @@ function raw_kwargs(SU, u0raw, tu; kwargs...)
         isempty(cb.continuous_callbacks) &&
         isempty(cb.discrete_callbacks) ||
         throw(ArgumentError("cv_wrapper does not support callbacks yet"))
+    # Not forwarded: some solvers (LSODA) reject any `callback` keyword, even an empty one.
+    delete!(kw, :callback)
     for k in TIME_KWARGS
-        haskey(kw, k) && (kw[k] = strip_time(tu, kw[k], k))
+        haskey(kw, k) && (kw[k] = strip_time(tft, kw[k], k))
     end
     haskey(kw, :abstol) && (kw[:abstol] = raw_abstol(SU, u0raw, kw[:abstol]))
     return NamedTuple(kw)  # all other keyword arguments are passed on unchanged
@@ -152,18 +172,18 @@ function SciMLBase.__solve(prob::SciMLBase.AbstractODEProblem, w::CVWrapper, arg
     prob.u0 isa CollectionVector || throw(ArgumentError(
         "cv_wrapper needs a CollectionVector as u0, got a $(typeof(prob.u0))"))
     SU = shapeof(prob.u0)
-    tu = time_unit(first(prob.tspan))
+    tft = time_field_type(first(prob.tspan))
     iip = SciMLBase.isinplace(prob)
     # Same problem on the raw storage. `p` is passed unchanged (the user's function gets
     # it as-is), and the specialization of the user's ODEFunction is kept.
-    rhs = RawRHS{iip, SU, derivative_shape(SU, tu), typeof(prob.f.f), tu}(prob.f.f)
+    rhs = RawRHS{iip, SU, derivative_shape(SU, tft), typeof(prob.f.f), tft}(prob.f.f)
     f = SciMLBase.ODEFunction{iip, SciMLBase.specialization(prob.f)}(rhs)
-    tspan = strip_time(tu, prob.tspan, :tspan)
+    tspan = strip_time(tft, prob.tspan, :tspan)
     rawprob = SciMLBase.ODEProblem{iip}(f, copy(rawdata(prob.u0)), tspan, prob.p)
 
-    rawkw = raw_kwargs(SU, rawprob.u0, tu; kwargs...)
+    rawkw = raw_kwargs(SU, rawprob.u0, tft; kwargs...)
     rawsol = SciMLBase.__solve(rawprob, w.alg, args...; rawkw...)
-    return SciMLBase.build_solution(rawsol, w, prob, SU, tu)
+    return SciMLBase.build_solution(rawsol, w, prob, SU, tft)
 end
 
 # The integrator interface (`init`, `step!`, ...) is not supported: it would need an
@@ -183,11 +203,12 @@ end
 struct CVInterpolation{SU, TU, R} <: SciMLBase.AbstractDiffEqInterpolation
     raw::R  # the raw solution
 end
-CVInterpolation(raw, SU, tu) = CVInterpolation{SU, tu, typeof(raw)}(raw)
+CVInterpolation(raw, SU, tft) = CVInterpolation{SU, tft, typeof(raw)}(raw)
 
 SciMLBase.interp_summary(ci::CVInterpolation) = SciMLBase.interp_summary(ci.raw.interp)
 
-# `sol(t, Val{n}; idxs)` lands here: u(t), or its n-th derivative in units of u / tu^n.
+# `sol(t, Val{n}; idxs)` lands here: u(t), or its n-th derivative, with the field types
+# given by `derivative_shape`.
 # `idxs` (an index or a vector of indices) picks elements of that state.
 function (ci::CVInterpolation{SU, TU})(t::Number, idxs, ::Type{Val{n}}, p,
         continuity) where {SU, TU, n}
@@ -203,11 +224,11 @@ function (ci::CVInterpolation)(v, t, idxs, deriv, p, continuity)
 end
 
 function SciMLBase.build_solution(rawsol::SciMLBase.AbstractODESolution, w::CVWrapper,
-        prob::SciMLBase.AbstractODEProblem, SU, tu)
+        prob::SciMLBase.AbstractODEProblem, SU, tft)
     u = [attach(SU, x) for x in rawsol.u]
-    t = rawsol.t .* tu
+    t = map(x -> attachelement(tft, x), rawsol.t)
     return SciMLBase.build_solution(prob, w, t, u;
-        interp = CVInterpolation(rawsol, SU, tu), dense = rawsol.dense,
+        interp = CVInterpolation(rawsol, SU, tft), dense = rawsol.dense,
         alg_choice = rawsol.alg_choice, calculate_error = false, stats = rawsol.stats,
         retcode = rawsol.retcode, original = rawsol)
 end

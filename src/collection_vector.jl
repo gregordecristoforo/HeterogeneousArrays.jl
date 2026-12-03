@@ -110,6 +110,17 @@ firstelem(v) = v
 fieldlen(v::AbstractArray) = length(v)
 fieldlen(v) = 1
 
+# Conversion of a single element between its value and its raw number, for field types
+# whose elements occupy one slot (`slotcount(T, ft) == 1`). The solver wrapper uses these
+# for the time, which is a scalar outside any CollectionVector and so has no field view
+# to convert through.
+# `stripelement` gives the raw number of type `T` of `q` stored in field type `ft`
+# (throws if `q` does not belong in that field, like if it has a wrong unit).
+# `attachelement` is the inverse: it takes the storage type from `x`, which may be any
+# slot type (e.g. a ForwardDiff.Dual).
+stripelement(::Type{T}, ft, q) where {T} = reinterpret(T, convert(elementtype(T, ft), q))
+attachelement(ft, x) = reinterpret(elementtype(typeof(x), ft), x)
+
 # The gate: check if the element type of this field is supported
 function checkelement(name, v)
     unsupported(Q) = ArgumentError(

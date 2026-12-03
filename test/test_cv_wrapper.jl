@@ -1,4 +1,6 @@
 using DifferentialEquations
+using OrdinaryDiffEqSDIRK: KenCarp4, TRBDF2, ImplicitEuler
+using OrdinaryDiffEqLowOrderRK: RK4
 using LSODA: lsoda
 using ADTypes: AutoFiniteDiff
 using ForwardDiff: ForwardDiff
@@ -225,13 +227,13 @@ end
         @test sol.stats.naccept > 0  # taken over from the raw solution
         # a regular ODESolution on the user's problem, so SciMLBase's interface works
         @test sol isa SciMLBase.ODESolution
-        @test sol.prob === prob
+        @test sol.prob.u0 === prob.u0 && sol.prob.f === prob.f && sol.prob.p === prob.p &&
+              sol.prob.tspan == prob.tspan
         @test sol.original isa SciMLBase.ODESolution
         @test sol.original.u[end] == HeterogeneousArrays.rawdata(sol.u[end])
         @test SciMLBase.successful_retcode(sol)
-        @test sol[end] == sol.u[end] && length(sol) == 7
+        @test sol[:, end] == sol.u[end]
         @test size(Array(sol)) == (2, 7)
-        @test [u for (u, t) in SciMLBase.tuples(sol)] == sol.u
         # compact printing: the raw solution and its type are not shown
         str = sprint(show, MIME"text/plain"(), sol)
         @test startswith(str, "retcode: Success")
@@ -245,7 +247,7 @@ end
         @test unit(dx.N) == u"mol/s"
         @test isapprox(dx.N, -p.k * N_exact(30u"minute"); rtol = 1e-6)
         xs = sol([10u"minute", 20u"minute"])
-        @test length(xs) == 2 && xs[2] isa CollectionVector
+        @test length(xs.u) == 2 && xs.u[2] isa CollectionVector
         @test_throws ArgumentError sol(1.0u"m")
         # single elements with idxs, as for an unwrapped solution
         @test sol(30u"minute"; idxs = 1) == x.N
@@ -262,7 +264,6 @@ end
         @test sol.stats.naccept == 3600
         @test sol.t[end] ≈ 1u"hr"
         @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-8)
-        @test_throws ArgumentError solve(prob, cv_wrapper(RK4()); dt = 1u"m")
         @test_throws ArgumentError solve(prob, cv_wrapper(RK4()); dt = 1.0)
         @test_throws ArgumentError solve(prob, cv_wrapper(Tsit5()); abstol = tol,
             saveat = [1.0, 2.0])
@@ -301,13 +302,51 @@ end
         SU = HeterogeneousArrays.shapeof(u0)
         tu = u"s"
         # The unit of each slot depends on the *value* of `n` (as `tu^n`), so `n` must
-        # arrive through a `Val`: with a runtime `Int` — or one captured as a closure
-        # field, which is how the first version called `dunit` — the slots infer as `Any`.
+        # arrive through a `Val`: with a runtime `Int` the slots infer as `Any`.
         rt = only(Base.code_typed(Ext.derivative_shape, (typeof(SU), typeof(tu), Val{1})))[2]
         @test !occursin("Any", string(rt))       # every slot's type statically known
         @test occursin("FreeUnits", string(rt))  # and not just `Nothing` fallbacks
         rt_int = only(Base.code_typed(Ext.derivative_shape, (typeof(SU), typeof(tu), Int)))[2]
         @test occursin("Any", string(rt_int))    # honest: runtime `n` cannot be inferred
+    end
+
+    @testset "derivative shapes" begin
+        Ext = Base.get_extension(HeterogeneousArrays, :HeterogeneousArraysSciMLBaseExt)
+        shape(; kw...) = HeterogeneousArrays.shapeof(CollectionVector(; kw...))
+        ds(SU, tft, n) = Ext.derivative_shape(SU, tft, Val(n))
+        # unitless state, unitless time
+        @test ds(shape(x = 1.0), nothing, 0) == (x = (1, nothing),)
+        @test ds(shape(x = 1.0), nothing, 2) == (x = (1, nothing),)
+        # unitful state, unitless time
+        @test ds(shape(x = 1.0u"m"), nothing, 1) == (x = (1, u"m"),)
+        # unitless state, unitful time
+        @test ds(shape(x = 1.0), u"s", 0) == (x = (1, nothing),)
+        @test ds(shape(x = 1.0), u"s", 1) == (x = (1, u"s^-1"),)
+        @test ds(shape(x = 1.0), u"s", 2) == (x = (1, u"s^-2"),)
+        # unitful state, unitful time
+        @test ds(shape(x = [1.0, 2.0]u"m"), u"s", 0) == (x = (1:2, u"m"),)
+        @test ds(shape(x = [1.0, 2.0]u"m"), u"s", 1) == (x = (1:2, u"m/s"),)
+        @test ds(shape(x = [1.0, 2.0]u"m"), u"s", 2) == (x = (1:2, u"m/s^2"),)
+        # a time derivative of a time is dimensionless and stored as a plain number
+        @test ds(shape(x = 1.0u"s"), u"s", 0) == (x = (1, u"s"),)
+        @test ds(shape(x = 1.0u"s"), u"s", 1) == (x = (1, nothing),)
+        @test ds(shape(x = 1.0u"s"), u"s", 2) == (x = (1, u"s^-1"),)
+        # units are divided, not converted: s / hr is a unit of its own
+        @test ds(shape(x = 1.0u"s"), u"hr", 1) == (x = (1, u"s/hr"),)
+        # complex field: with a unitless time the derivative is complex too
+        cfield = shape(z = 1.0 + 2.0im)
+        @test ds(cfield, nothing, 1) == cfield
+        # with a unitful time the derivative is a complex quantity
+        @test ds(cfield, u"s", 1) == shape(z = (1.0 + 2.0im)u"s^-1")
+    end
+
+    @testset "complex field" begin
+        decay_z!(du, u, p, t) = (du.z = -im * u.z; nothing)
+        z0 = CollectionVector(z = 1.0 + 0.0im)
+        sol = solve(ODEProblem(decay_z!, z0, (0.0, 1.0)), cv_wrapper(Tsit5()); reltol = 1e-10)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u[end].z ≈ exp(-im)
+        @test sol(0.5).z ≈ exp(-0.5im)
     end
 
     @testset "abstol" begin

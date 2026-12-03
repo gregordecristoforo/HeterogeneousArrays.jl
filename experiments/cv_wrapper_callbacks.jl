@@ -1,5 +1,5 @@
 # Callbacks with a unitful CollectionVector: refill N whenever it drops to 0.5 mol.
-# Run with:  julia --project=examples examples/cv_wrapper_callbacks.jl
+# Run with:  julia --project=examples experiments/cv_wrapper_callbacks.jl
 
 using HeterogeneousArrays
 using Unitful

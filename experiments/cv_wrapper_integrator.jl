@@ -1,5 +1,5 @@
 # The integrator interface (`init`, `step!`) with a unitful CollectionVector.
-# Run with:  julia --project=examples examples/cv_wrapper_integrator.jl
+# Run with:  julia --project=examples experiments/cv_wrapper_integrator.jl
 
 using HeterogeneousArrays
 using Unitful

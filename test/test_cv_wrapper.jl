@@ -3,6 +3,7 @@ using OrdinaryDiffEqSDIRK: KenCarp4, TRBDF2, ImplicitEuler
 using OrdinaryDiffEqLowOrderRK: RK4
 using LSODA: lsoda
 using ADTypes: AutoFiniteDiff
+using ForwardDiff: ForwardDiff
 using SciMLBase: SciMLBase, ReturnCode
 
 # Exponential decay N -> energy E, with an exact solution
@@ -17,6 +18,160 @@ function decay(u, p, t)
 end
 
 @testset "cv_wrapper" begin
+    @testset "complex fields" begin
+        # Plain complex field, unit-free time
+        complex_rhs!(du, u, p, t) = (du.z = (-2 + 3im) * u.z; nothing)
+        complex_rhs(u, p, t) = CollectionVector(z = (-2 + 3im) * u.z)
+        z0 = 1.0 + 2.0im
+        for rhs in (complex_rhs!, complex_rhs)
+            f = rhs === complex_rhs! ? ODEFunction{true, SciMLBase.FullSpecialize}(rhs) :
+                rhs
+            prob_complex = ODEProblem(f, CollectionVector(z = z0), (0.0, 1.0))
+            sol_complex = solve(prob_complex, cv_wrapper(Rodas5P()); reltol = 1e-9)
+            @test sol_complex.retcode == ReturnCode.Success
+            @test sol_complex.u[end].z ≈ z0 * exp(-2 + 3im) rtol = 1e-6
+            @test sol_complex(0.5).z ≈ z0 * exp((-2 + 3im) * 0.5) rtol = 1e-6
+            @test sol_complex(0.5, Val{1}).z ≈ (-2 + 3im) * z0 * exp((-2 + 3im) * 0.5) rtol = 1e-5
+        end
+        vector_rhs!(du, u, p, t) = (du.z .= (-2 + 3im) .* u.z; nothing)
+        vector_f = ODEFunction{true, SciMLBase.FullSpecialize}(vector_rhs!)
+        z0s = [z0, 3.0 - 4.0im]
+        prob_vector = ODEProblem(vector_f, CollectionVector(z = z0s), (0.0, 1.0))
+        sol_vector = solve(prob_vector, cv_wrapper(Rodas5P()); reltol = 1e-9)
+        @test sol_vector.retcode == ReturnCode.Success
+        @test sol_vector.u[end].z ≈ z0s .* exp(-2 + 3im) rtol = 1e-6
+        # `idxs` picks whole complex elements
+        @test sol_vector(0.5; idxs = 2) == sol_vector(0.5).z[2]
+        # Plain complex field, unitful time: du.z is in s^-1
+        rate!(du, u, p, t) = (du.z .= (-2 + 3im)u"s^-1" .* u.z; nothing)
+        prob_rate = ODEProblem(rate!, CollectionVector(z = z0s), (0.0u"s", 1.0u"s"))
+        sol_rate = solve(prob_rate, cv_wrapper(Rodas5P()); reltol = 1e-9)
+        @test sol_rate.u[end].z ≈ z0s .* exp(-2 + 3im) rtol = 1e-6
+        @test unit(sol_rate(0.5u"s", Val{1}).z[1]) == u"s^-1"
+    end
+
+    @testset "complex quantity fields" begin
+        # z' = λz + μz², with z in m and t in s, has an exact solution
+        p = (λ = (-1000.0 + 10.0im)u"s^-1", μ = (0.5 + 0.25im)u"m^-1*s^-1")
+        z0 = (1.0 + 2.0im)u"m"
+        function z_exact(t)
+            e = exp(p.λ * t)
+            return z0 * e / (1 - (p.μ / p.λ) * z0 * (e - 1))
+        end
+        seen = Set{Type}()  # types of `u.z` the right-hand side is called with
+        function quadratic_rhs!(du, u, p, t)
+            push!(seen, typeof(u.z))
+            du.z = p.λ * u.z + p.μ * u.z^2
+            return nothing
+        end
+        # The same right-hand side in allocating (out-of-place) form
+        quadratic_rhs(u, p, t) = CollectionVector(z = p.λ * u.z + p.μ * u.z^2)
+        tspan = (0.0u"s", 0.01u"s")
+        tol = (z = 1e-10u"m",)
+        dual_z = Unitful.Quantity{<:Complex{<:ForwardDiff.Dual}}
+        for (alg, uses_duals) in ((Rodas5P(), true), (
+            Rodas5P(autodiff = AutoFiniteDiff()), false))
+            empty!(seen)
+            prob = ODEProblem(quadratic_rhs!, CollectionVector(z = z0), tspan, p)
+            sol = solve(prob, cv_wrapper(alg); reltol = 1e-9, abstol = tol)
+            @test sol.retcode == ReturnCode.Success
+            @test abs(sol.u[end].z - z_exact(tspan[2])) < 1e-9u"m"
+            # ForwardDiff differentiates through the complex quantity, finite differences not
+            @test any(T -> T <: dual_z, seen) == uses_duals
+            # Interpolated state in m and interpolated derivative in m/s
+            @test isapprox(sol(5u"ms").z, z_exact(5u"ms"); rtol = 1e-5)
+            @test isapprox(sol(5u"ms", Val{1}).z, quadratic_rhs(sol(5u"ms"), p, 5u"ms").z;
+                rtol = 1e-3)
+            prob_allocating = ODEProblem(quadratic_rhs, CollectionVector(z = z0), tspan, p)
+            sol_allocating = solve(prob_allocating, cv_wrapper(alg); reltol = 1e-9, abstol = tol)
+            @test abs(sol_allocating.u[end].z - z_exact(tspan[2])) < 1e-9u"m"
+        end
+        # Array field
+        quadratic_rhs_array!(du, u, p, t) = (du.z .= p.λ .* u.z .+ p.μ .* u.z .^ 2; nothing)
+        prob_array = ODEProblem(quadratic_rhs_array!, CollectionVector(z = [z0, z0]), tspan, p)
+        sol_array = solve(prob_array, cv_wrapper(Rodas5P()); reltol = 1e-9,
+            abstol = (z = [1e-10, 1e-10]u"m",))
+        @test all(z -> abs(z - z_exact(tspan[2])) < 1e-9u"m", sol_array.u[end].z)
+    end
+
+    @testset "complex quantity fields: transcendental functions" begin
+        # z' = -k L g(z / L) for several functions g, in-place and allocating. Rodas5P
+        # differentiates g with ForwardDiff, at a complex quantity with Dual parts. Tsit5
+        # needs no Jacobian and gives the reference solution.
+        k, L = 2.0u"s^-1", 1.0u"m"
+        u0 = CollectionVector(z = (1.0 + 2.0im)u"m")
+        tspan = (0.0u"s", 0.5u"s")
+        @testset "$g" for g in (exp, sin, log)
+            rhs!(du, u, p, t) = (du.z = -k * L * g(u.z / L); nothing)
+            rhs(u, p, t) = CollectionVector(z = -k * L * g(u.z / L))
+            reference = solve(ODEProblem(rhs!, u0, tspan), cv_wrapper(Tsit5());
+                reltol = 1e-11, abstol = (z = 1e-11u"m",))
+            for f in (rhs!, rhs)
+                sol = solve(ODEProblem(f, u0, tspan), cv_wrapper(Rodas5P());
+                    reltol = 1e-9, abstol = (z = 1e-10u"m",))
+                @test sol.retcode == ReturnCode.Success
+                @test abs(sol.u[end].z - reference.u[end].z) < 1e-8u"m"
+            end
+        end
+    end
+
+    @testset "complex quantity fields: non-holomorphic right-hand side" begin
+        # f(z) = a z + b conj(z) + i c |z|² z depends on conj(z), so it has no complex
+        # derivative. ForwardDiff differentiates the real and the imaginary storage slot
+        # separately and must still give the Jacobian with respect to (x, y) = (re z, im z):
+        #   re f = (a + b) x - c (x² + y²) y
+        #   im f = (a - b) y + c (x² + y²) x
+        a, b, c = -1000.0, 5.0, 0.3
+        function nonholomorphic_rhs!(du, u, p, t)
+            du.z = a * u"s^-1" * u.z + b * u"s^-1" * conj(u.z) +
+                   1im * c * u"m^-2*s^-1" * abs2(u.z) * u.z
+            return nothing
+        end
+        z0 = (1.0 + 2.0im)u"m"
+        tspan = (0.0u"s", 0.01u"s")
+        prob = ODEProblem(nonholomorphic_rhs!, CollectionVector(z = z0), tspan)
+        sol, reference = [solve(prob, cv_wrapper(alg); reltol = 1e-10, abstol = (z = 1e-10u"m",))
+                          for alg in (Rodas5P(), Tsit5())]
+        @test sol.retcode == ReturnCode.Success
+        @test abs(sol.u[end].z - reference.u[end].z) < 1e-9u"m"
+        # The Jacobian of the function the solver sees, which maps raw storage to raw storage
+        Ext = Base.get_extension(HeterogeneousArrays, :HeterogeneousArraysSciMLBaseExt)
+        SU = HeterogeneousArrays.shapeof(prob.u0)
+        raw_rhs! = Ext.RawRHS{true, SU, Ext.derivative_shape(SU, u"s"),
+            typeof(nonholomorphic_rhs!), u"s"}(nonholomorphic_rhs!)
+        x, y = 0.3, -0.7
+        J = ForwardDiff.jacobian((du, u) -> raw_rhs!(du, u, nothing, 0.0), zeros(2), [x, y])
+        @test J ≈ [a+b-2c*x*y -c*(x^2+3y^2); c*(3x^2+y^2) a-b+2c*x*y]
+    end
+
+    @testset "complex abstol" begin
+        Ext = Base.get_extension(HeterogeneousArrays, :HeterogeneousArraysSciMLBaseExt)
+        U = CollectionVector(z = (1.0 + 2.0im)u"m", w = [1.0 + 0im, 2.0 + 0im], x = 1.0u"s")
+        SU, raw = HeterogeneousArrays.shapeof(U), HeterogeneousArrays.rawdata(U)
+        # A real tolerance applies to both parts of a complex field
+        @test Ext.raw_abstol(SU, raw, (z = 1e-8u"cm", w = [1e-3, 1e-4], x = 1e-6u"s")) ≈
+              [1e-10, 1e-10, 1e-3, 1e-3, 1e-4, 1e-4, 1e-6]
+        # A complex tolerance sets the parts separately
+        @test Ext.raw_abstol(SU, raw,
+            (z = (1e-8 + 2e-8im)u"cm", w = [1e-3 + 1e-2im, 1e-4 + 2e-4im], x = 1e-6u"s")) ≈
+              [1e-10, 2e-10, 1e-3, 1e-2, 1e-4, 2e-4, 1e-6]
+
+        # In the solver: z decays towards zero and `reltol = 0`, so only the absolute
+        # tolerance sets the step size, and a tighter tolerance takes more steps
+        complex_decay!(du, u, p, t) = (du.z = -u.z / 1u"s"; nothing)
+        z0 = (1.0 + 1.0im)u"m"
+        prob = ODEProblem(complex_decay!, CollectionVector(z = z0), (0.0u"s", 10.0u"s"))
+        solve_with(abstol) = solve(prob, cv_wrapper(Tsit5()); reltol = 0.0, abstol)
+        loose = solve_with((z = 1e-4u"m",))
+        tight = solve_with((z = 1e-10u"m",))
+        tight_imaginary_part = solve_with((z = (1e-4 + 1e-10im)u"m",))
+        @test loose.retcode == tight.retcode == tight_imaginary_part.retcode ==
+              ReturnCode.Success
+        @test abs(loose.u[end].z - z0 * exp(-10)) < 1e-3u"m"
+        @test abs(tight.u[end].z - z0 * exp(-10)) < 1e-8u"m"
+        @test length(loose.t) < length(tight_imaginary_part.t) <= length(tight.t)
+    end
+
     u0 = CollectionVector(N = 1.0u"mol", E = 0.0u"J")
     p = (k = 1.0e-3u"s^-1", e = 5.0e4u"J/mol")
     tol = (N = 1.0e-10u"mol", E = 1.0e-5u"J")
@@ -109,7 +264,6 @@ end
         @test sol.stats.naccept == 3600
         @test sol.t[end] ≈ 1u"hr"
         @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-8)
-        @test_throws "`dt` is 1 m" solve(prob, cv_wrapper(RK4()); dt = 1u"m")
         @test_throws ArgumentError solve(prob, cv_wrapper(RK4()); dt = 1.0)
         @test_throws ArgumentError solve(prob, cv_wrapper(Tsit5()); abstol = tol,
             saveat = [1.0, 2.0])
@@ -182,8 +336,8 @@ end
         # complex field: with a unitless time the derivative is complex too
         cfield = shape(z = 1.0 + 2.0im)
         @test ds(cfield, nothing, 1) == cfield
-        # a complex quantity is not a storable element type, so this derivative is rejected
-        @test_throws "cannot store" ds(cfield, u"s", 1)
+        # with a unitful time the derivative is a complex quantity
+        @test ds(cfield, u"s", 1) == shape(z = (1.0 + 2.0im)u"s^-1")
     end
 
     @testset "complex field" begin
@@ -193,9 +347,6 @@ end
         @test sol.retcode == ReturnCode.Success
         @test sol.u[end].z ≈ exp(-im)
         @test sol(0.5).z ≈ exp(-0.5im)
-        # a complex derivative per unitful time cannot be stored
-        @test_throws "cannot store" solve(ODEProblem(decay_z!, z0, (0.0u"s", 1.0u"s")),
-            cv_wrapper(Tsit5()))
     end
 
     @testset "abstol" begin

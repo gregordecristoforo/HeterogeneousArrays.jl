@@ -8,7 +8,7 @@
 #   - `step_limiter!` / `stage_limiter!` are called with the raw state: a plain Vector of
 #     numbers in the units of u0, and a plain time in the unit of tspan.
 #
-# Run from the repository root with:  julia --project=examples examples/cv_wrapper_solver_options.jl
+# Run from the repository root with:  julia --project=examples experiments/cv_wrapper_solver_options.jl
 
 using HeterogeneousArrays
 using HeterogeneousArrays: rawdata
@@ -43,15 +43,16 @@ prob = DE.ODEProblem(decay!, u0, (0.0u"s", 1.0u"hr"), p)
 
 println("autodiff setting                 ODE calls with Duals / plain    N(1 hr)")
 for (name, alg) in [
-        ("default", DE.Rodas5P()),
-        ("autodiff = true", DE.Rodas5P(autodiff = true)),
-        ("autodiff = AutoForwardDiff()", DE.Rodas5P(autodiff = AutoForwardDiff())),
-        ("autodiff = false", DE.Rodas5P(autodiff = false)),
-        ("autodiff = AutoFiniteDiff()", DE.Rodas5P(autodiff = AutoFiniteDiff())),
-    ]
+    ("default", DE.Rodas5P()),
+    ("autodiff = true", DE.Rodas5P(autodiff = true)),
+    ("autodiff = AutoForwardDiff()", DE.Rodas5P(autodiff = AutoForwardDiff())),
+    ("autodiff = false", DE.Rodas5P(autodiff = false)),
+    ("autodiff = AutoFiniteDiff()", DE.Rodas5P(autodiff = AutoFiniteDiff()))
+]
     dual_calls[] = plain_calls[] = 0
     sol = DE.solve(prob, cv_wrapper(alg); abstol, reltol)
-    println("  ", rpad(name, 30), " ", lpad(dual_calls[], 5), " / ", rpad(plain_calls[], 18),
+    println(
+        "  ", rpad(name, 30), " ", lpad(dual_calls[], 5), " / ", rpad(plain_calls[], 18),
         isapprox(sol.u[end].N, N_exact; rtol = 1.0e-6) ? "correct" : "WRONG")
 end
 
@@ -63,9 +64,9 @@ end
 # LinearSolve.jl method can be used: units never reach it.
 println("\nlinsolve")
 for (name, alg) in [
-        ("LUFactorization()", DE.Rodas5P(linsolve = LUFactorization())),
-        ("KrylovJL_GMRES()", DE.Rodas5P(linsolve = KrylovJL_GMRES())),
-    ]
+    ("LUFactorization()", DE.Rodas5P(linsolve = LUFactorization())),
+    ("KrylovJL_GMRES()", DE.Rodas5P(linsolve = KrylovJL_GMRES()))
+]
     sol = DE.solve(prob, cv_wrapper(alg); abstol, reltol)
     println("  ", rpad(name, 20), sol.retcode, ", N(1 hr) = ", sol.u[end].N)
 end

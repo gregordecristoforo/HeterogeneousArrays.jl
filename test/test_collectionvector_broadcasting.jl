@@ -35,9 +35,19 @@ using HeterogeneousArrays: HeterogeneousArrays, rawdata, shapeof, attach
     @test rawdata(a) ≈ [sqrt(5.0), sqrt(10.0), 2.0]
     r = CollectionVector(a = [1.0, 2.0], b = 3.0)
     c = @inferred((r -> r .+ 0im)(r))
-    @test shapeof(c) == (a = (1:4, HeterogeneousArrays.ComplexField()),
-        b = (5, HeterogeneousArrays.ComplexField()))
+    @test shapeof(c) == (a = (1:4, HeterogeneousArrays.ComplexField(nothing)),
+        b = (5, HeterogeneousArrays.ComplexField(nothing)))
     @test rawdata(c) == [1.0, 0.0, 2.0, 0.0, 3.0, 0.0]
+    # Complex quantities: the unit stays with the field, `abs` makes the field real
+    q = CollectionVector(z = [1.0 + 2im, 3.0 - 4im]u"m", s = (1.0 + 1im)u"s")
+    q2 = @inferred((q -> 2 .* q)(q))
+    @test shapeof(q2) == shapeof(q)
+    @test q2.z == [2.0 + 4im, 6.0 - 8im]u"m" && q2.s == (2.0 + 2im)u"s"
+    qa = @inferred((q -> abs.(q))(q))
+    @test shapeof(qa) == (z = (1:2, u"m"), s = (3, u"s"))
+    @test qa.z ≈ [sqrt(5.0), 5.0]u"m" && qa.s ≈ sqrt(2.0)u"s"
+    qc = @inferred((r -> r .* (1 + 0im))(CollectionVector(a = [1.0, 2.0]u"m")))
+    @test shapeof(qc) == (a = (1:4, HeterogeneousArrays.ComplexField(u"m")),)
 
     # Scalar, array and complex fields together
     m = CollectionVector(a = [1.0, 2.0]u"m", t = 3.0u"s", c = [1.0 + 2im], n = 4)
@@ -86,7 +96,7 @@ end
     @test_throws msg real_above.(CollectionVector(z = [3.0 + 4im, 1.0 + 1im]))
     # Real into complex converts
     zc = real_above.(CollectionVector(z = [1.0 + 1im, 3.0 + 4im]))
-    @test shapeof(zc) == (z = (1:4, HeterogeneousArrays.ComplexField()),)
+    @test shapeof(zc) == (z = (1:4, HeterogeneousArrays.ComplexField(nothing)),)
     @test zc.z == [1.0 + 1im, 5.0 + 0im]
     # Storage type
     # Float32 into Float64 and the opposite converts
@@ -161,9 +171,17 @@ end
     u .= v
     @test u.a == [1.0, 2.0] && u.b === 3.0
     @test rawdata(u .* [10.0, 20.0, 30.0]) == [10.0, 40.0, 90.0]
-    z = CollectionVector(c = [1.0 + 2im], b = 1.0)
-    @test_throws "Cannot broadcast field 'c' with an ordinary array: its elements occupy more than one storage slot each" z .*
-                                                                                                                          v
+    # An ordinary array has one element per element, whatever the slots per element
+    z = CollectionVector(c = [1.0 + 2im, 3.0 - 1im], b = 1.0) # 3 elements, 5 slots
+    zv = @inferred(((z, v) -> z .* v)(z, v))
+    @test zv.c == [1.0 + 2im, 6.0 - 2im] && zv.b === 3.0
+    @test length(rawdata(zv)) == 5
+    z .= [1im, 2.0, 3.0]
+    @test z.c == [0.0 + 1im, 2.0 + 0im] && z.b === 3.0
+    @test_throws DimensionMismatch z .+ [1.0, 2.0, 3.0, 4.0, 5.0] # trying to fit 5 elements into 3 does not work
+    q = CollectionVector(s = (1.0 + 1im)u"m", w = [2.0 - 1im, 0.5im]u"s")
+    @test (q .* [2.0, 1.0, 1im]) ==
+          CollectionVector(s = (2.0 + 2im)u"m", w = [2.0 - 1im, -0.5 + 0im]u"s")
     # Unit-free values do not convert into quantities
     x = CollectionVector(a = [0.0, 0.0]u"m", b = 0.0u"m")
     @test_throws "Field 'a': broadcasting into elements of type" x .= v
@@ -183,13 +201,18 @@ end
     @test r == [2.0, 3.0, 3.0]
     @test_throws Unitful.DimensionError r .= x .- y
     @test_throws DimensionMismatch zeros(4) .= ustrip.(x .- y)
-    # The destination is laid out like the result, which must have as many slots as the input
-    z = CollectionVector(c = [1.0 + 2im], b = 1.0)
-    @test_throws "Destination has length 3, the broadcast result has 2 storage slots" (zeros(3) .= abs.(z))
-    r = CollectionVector(a = [1.0, 2.0], b = 3.0)
-    @test_throws "Destination has length 3, the broadcast result has 6 storage slots" (zeros(3) .= r .+
-                                                                                                   0im)
-    @test_throws "Cannot broadcast field 'c' with an ordinary array" (zeros(3) .= z .* 1)
+    # The destination has one element per element, in the order of flat indexing
+    z = CollectionVector(c = [3.0 + 4im], b = 1.0) # 2 elements, 3 slots
+    r = zeros(2)
+    r .= abs.(z)
+    @test r == [5.0, 1.0]
+    rc = zeros(ComplexF64, 2)
+    rc .= z .* 1im
+    @test rc == [-4.0 + 3im, 1im]
+    @test_throws InexactError (zeros(2) .= z .* 1)
+    @test_throws "Destination has length 3, the broadcast result has 2 elements" copyto!(
+        zeros(3), Broadcast.instantiate(Broadcast.broadcasted(abs, z)))
+    @test_throws DimensionMismatch (zeros(3) .= abs.(z))
     # The destination may be the storage of an input: arguments that alias it are read in
     # full before any field is written (otherwise `b` would read the new value of `a[1]`)
     w = CollectionVector(a = [1.0, 2.0], b = 3.0)
@@ -244,10 +267,6 @@ end
     @test_throws "Cannot broadcast a CollectionVector with a 2-dimensional array" x .+
                                                                                   ones(3, 3)
     @test_throws "Field 'θ': the broadcast produces elements of type String, which CollectionVector does not support" string.(x)
-    # Complex results are storable only in unit-free fields
-    @test_throws "Field 'θ': the broadcast produces elements of type Quantity{ComplexF64" x .*
-                                                                                          (1 +
-                                                                                           0im)
     @test_throws Unitful.DimensionError x .+ 0im
     # In place, a result that does not convert into the destination field names the field
     # and the cause. Earlier fields keep their new values

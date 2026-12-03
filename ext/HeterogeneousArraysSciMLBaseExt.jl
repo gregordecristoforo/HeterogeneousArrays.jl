@@ -17,10 +17,11 @@ module HeterogeneousArraysSciMLBaseExt
 # SD = shape of du (field types of u divided by the field type of time),
 # tft = field type of the time (`field_type(t)`: its unit, or `nothing` for a plain number).
 
-using HeterogeneousArrays: HeterogeneousArrays, CollectionVector, rawdata, attach, shapeof,
-                           is_storable, rawtype, field_type, elementtype, slotcount,
-                           stripelement, attachelement
+using HeterogeneousArrays: HeterogeneousArrays, CollectionVector, ComplexField, rawdata,
+                           attach, shapeof, is_storable, rawtype, field_type, elementtype,
+                           slotcount, stripelement, attachelement
 using SciMLBase: SciMLBase
+using Unitful: Unitful
 
 ## The wrapper type: only marks "solve on the raw storage" and holds the real algorithm
 ## (`nothing` = default algorithm).
@@ -35,8 +36,11 @@ HeterogeneousArrays.cv_wrapper(alg = nothing) = CVWrapper(alg)
 Base.show(io::IO, w::CVWrapper) = print(io, "cv_wrapper(", something(w.alg, ""), ")")
 
 # DiffEqBase checks these traits on the unitful problem before calling `__solve`:
-# without the first it would reject the Quantity `tspan`.
+# without `allows_arbitrary_number_types` it would reject the Quantity `tspan`, and without
+# `allowscomplex` it would reject a CollectionVector with a complex field (complex `eltype`).
+# The wrapped algorithm only sees the real storage.
 SciMLBase.allows_arbitrary_number_types(::CVWrapper) = true
+SciMLBase.allowscomplex(::CVWrapper) = true
 SciMLBase.isadaptive(w::CVWrapper) = w.alg === nothing || SciMLBase.isadaptive(w.alg)
 
 ## Field types of the time and of the derivatives
@@ -125,11 +129,25 @@ function raw_abstol(SU, u0raw, tol)
     tol isa Real && throw(ArgumentError(
         "cv_wrapper: `abstol = $tol` has no unit. Give it per field with units, as a " *
         "NamedTuple like `(x = 1e-6u\"m\", v = 1e-6u\"m/s\")` or a CollectionVector."))
-    tol isa NamedTuple && (tol = CollectionVector(tol))
+    tol isa CollectionVector && (tol = NamedTuple(tol))
+    tol isa NamedTuple && (tol = CollectionVector(complex_tolerances(SU, tol)))
     out = attach(SU, similar(u0raw))
     copyto!(out, tol)
     return rawdata(out)
 end
+
+# A complex field stores the real and the imaginary part in separate slots, each with its
+# own tolerance. A real tolerance for a complex field (a field of `SU` with a `ComplexField`
+# field type) applies to both parts, and a complex tolerance applies separately.
+function complex_tolerances(SU, tol::NamedTuple)
+    vals = map(keys(tol), values(tol)) do name, v
+        haskey(SU, name) && getfield(SU, name)[2] isa ComplexField ? bothparts(v) : v
+    end
+    return NamedTuple{keys(tol)}(vals)
+end
+bothparts(v::AbstractArray) = map(bothparts, v)
+bothparts(v::Union{Real, Unitful.AbstractQuantity{<:Real}}) = v * (1 + im)
+bothparts(v) = v
 
 function raw_kwargs(SU, u0raw, tft; kwargs...)
     kw = Dict{Symbol, Any}(kwargs)

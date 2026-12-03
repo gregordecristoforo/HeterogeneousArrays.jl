@@ -14,7 +14,7 @@
 #   3. An ODE function that cannot handle Duals: with ForwardDiff the solve must fail,
 #      because a silent fallback would make it succeed.
 #
-# Run from the repository root with:  julia --project=examples examples/cv_wrapper_autodiff_check.jl
+# Run from the repository root with:  julia --project=examples experiments/cv_wrapper_autodiff_check.jl
 
 using HeterogeneousArrays
 using HeterogeneousArrays: rawdata
@@ -64,8 +64,9 @@ end
 Spy() = Spy(0, 0, 0, Set{Int}(), 0.0)
 
 # The derivative parts of a vector of numbers, as a matrix (one column per partial).
-partials_matrix(x::AbstractVector{<:Dual{T, V, N}}) where {T, V, N} =
+function partials_matrix(x::AbstractVector{<:Dual{T, V, N}}) where {T, V, N}
     [ForwardDiff.partials(xi, j) for xi in x, j in 1:N]
+end
 partials_matrix(x::AbstractVector{<:Real}) = zeros(length(x), 0)
 values_of(x) = ForwardDiff.value.(x)
 
@@ -100,17 +101,20 @@ end
 
 cases = [
     # name                                     algorithm                                      expects AD?
-    ("Rodas5P()  [default autodiff]",          DE.Rodas5P(),                                  true),
-    ("Rodas5P(autodiff = true)",               DE.Rodas5P(autodiff = true),                   true),
-    ("Rodas5P(autodiff = AutoForwardDiff())",  DE.Rodas5P(autodiff = AutoForwardDiff()),      true),
-    ("Rodas5P(AutoForwardDiff(chunksize=3))",  DE.Rodas5P(autodiff = AutoForwardDiff(chunksize = 3)), true),
-    ("FBDF()",                                 DE.FBDF(),                                     true),
-    ("KenCarp4()",                             DE.KenCarp4(),                                 true),
-    ("DefaultODEAlgorithm()",                  DE.DefaultODEAlgorithm(),                      true),
-    ("Rodas5P(autodiff = false)",              DE.Rodas5P(autodiff = false),                  false),
-    ("Rodas5P(autodiff = AutoFiniteDiff())",   DE.Rodas5P(autodiff = AutoFiniteDiff()),       false),
-    ("FBDF(autodiff = AutoFiniteDiff())",      DE.FBDF(autodiff = AutoFiniteDiff()),          false),
-    ("no algorithm: cv_wrapper()",             nothing,                                       false),
+    ("Rodas5P()  [default autodiff]", DE.Rodas5P(), true),
+    ("Rodas5P(autodiff = true)", DE.Rodas5P(autodiff = true), true),
+    ("Rodas5P(autodiff = AutoForwardDiff())",
+        DE.Rodas5P(autodiff = AutoForwardDiff()), true),
+    ("Rodas5P(AutoForwardDiff(chunksize=3))",
+        DE.Rodas5P(autodiff = AutoForwardDiff(chunksize = 3)), true),
+    ("FBDF()", DE.FBDF(), true),
+    ("KenCarp4()", DE.KenCarp4(), true),
+    ("DefaultODEAlgorithm()", DE.DefaultODEAlgorithm(), true),
+    ("Rodas5P(autodiff = false)", DE.Rodas5P(autodiff = false), false),
+    ("Rodas5P(autodiff = AutoFiniteDiff())",
+        DE.Rodas5P(autodiff = AutoFiniteDiff()), false),
+    ("FBDF(autodiff = AutoFiniteDiff())", DE.FBDF(autodiff = AutoFiniteDiff()), false),
+    ("no algorithm: cv_wrapper()", nothing, false)
 ]
 
 println("1+2. Calls to the ODE function, and the error of the ForwardDiff Jacobian\n")

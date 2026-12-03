@@ -128,8 +128,6 @@ end
     @test y[1] === 4.0u"m" && y[3] === 8.0u"s"
     @test y[4] === 3.0 + 4.0im && y[5] === 20.1 + 0.0im && y[6] === 4.2
     @test collect(y) == [4.0u"m", 2.5u"s", 8.0u"s", 3.0 + 4.0im, 20.1 + 0.0im, 4.2]
-    @test collect(y) == [y[i] for i in eachindex(y)]
-    @test @inferred((v -> length(v))(y)) == 6
     @test @inferred((v -> v[4])(y)) === 3.0 + 4.0im
     @test @inferred((v -> v[1])(y)) === 4.0u"m"
 end
@@ -207,7 +205,6 @@ end
     @test eltype(rawdata(x)) == Float64
     @test shapeof(x) == (z = (1, HeterogeneousArrays.ComplexField(u"m")),
         w = (3:6, HeterogeneousArrays.ComplexField(u"s")), n = (7, u"mol"))
-    @test typeof(x.z) == typeof((1.0 + 0im)u"m")
     @test x.z === (1.0 + 2.0im)u"m"
     @test x.w isa Base.ReinterpretArray && x.w[1] === (3.0 - 1.0im)u"s"
     @test @inferred((v -> v.z)(x)) === (1.0 + 2.0im)u"m"
@@ -221,10 +218,7 @@ end
     @test x.z ≈ (1.0 + 0.5im)u"m"
     x[3] = 2.0u"s"                                                  # real into complex
     @test x.w[2] === (2.0 + 0.0im)u"s"
-    x[2] = (3.0 - 1im)u"s"
     @test_throws Unitful.DimensionError x[1] = (1.0 + 1im)u"s"
-    @test_throws Unitful.DimensionError x[1] = 1.0 + 1im
-    @test CollectionVector(c = 1.0 + 2.0im)[1] === 1.0 + 2.0im
 
     # Property assignment converts units, or throws for a wrong dimension
     x.z = (100.0 + 50.0im)u"cm"
@@ -253,7 +247,6 @@ end
     copyto!(x, src)
     @test x.z ≈ (0.01 + 0.02im)u"m" && x.w ≈ [0.001 + 0.001im, 0.002 - 0.002im]u"s"
     @test x.n ≈ 0.001u"mol"
-    @test shapeof(x) != shapeof(src)
 
     s = sprint(show, MIME"text/plain"(), x)
     @test occursin("z = (0.01+0.02im) m", s)

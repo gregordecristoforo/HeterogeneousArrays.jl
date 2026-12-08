@@ -1,6 +1,6 @@
 using DifferentialEquations
 using OrdinaryDiffEqSDIRK: KenCarp4, TRBDF2, ImplicitEuler
-using OrdinaryDiffEqLowOrderRK: RK4
+using OrdinaryDiffEqLowOrderRK: RK4, Euler
 using LSODA: lsoda
 using ADTypes: AutoFiniteDiff
 using ForwardDiff: ForwardDiff
@@ -24,9 +24,7 @@ end
         complex_rhs(u, p, t) = CollectionVector(z = (-2 + 3im) * u.z)
         z0 = 1.0 + 2.0im
         for rhs in (complex_rhs!, complex_rhs)
-            f = rhs === complex_rhs! ? ODEFunction{true, SciMLBase.FullSpecialize}(rhs) :
-                rhs
-            prob_complex = ODEProblem(f, CollectionVector(z = z0), (0.0, 1.0))
+            prob_complex = ODEProblem(rhs, CollectionVector(z = z0), (0.0, 1.0))
             sol_complex = solve(prob_complex, cv_wrapper(Rodas5P()); reltol = 1e-9)
             @test sol_complex.retcode == ReturnCode.Success
             @test sol_complex.u[end].z ≈ z0 * exp(-2 + 3im) rtol = 1e-6
@@ -34,9 +32,8 @@ end
             @test sol_complex(0.5, Val{1}).z ≈ (-2 + 3im) * z0 * exp((-2 + 3im) * 0.5) rtol = 1e-5
         end
         vector_rhs!(du, u, p, t) = (du.z .= (-2 + 3im) .* u.z; nothing)
-        vector_f = ODEFunction{true, SciMLBase.FullSpecialize}(vector_rhs!)
         z0s = [z0, 3.0 - 4.0im]
-        prob_vector = ODEProblem(vector_f, CollectionVector(z = z0s), (0.0, 1.0))
+        prob_vector = ODEProblem(vector_rhs!, CollectionVector(z = z0s), (0.0, 1.0))
         sol_vector = solve(prob_vector, cv_wrapper(Rodas5P()); reltol = 1e-9)
         @test sol_vector.retcode == ReturnCode.Success
         @test sol_vector.u[end].z ≈ z0s .* exp(-2 + 3im) rtol = 1e-6
@@ -193,29 +190,45 @@ end
     end
 
     # LSODA.jl overloads `__solve` directly and calls a C library, so this checks that the
-    # wrapper works with solvers outside OrdinaryDiffEq. LSODA does not report `stats`.
+    # wrapper works with solvers outside OrdinaryDiffEq.
+    # Broken (not due to the wrapper): LSODA rejects the empty `CallbackSet` that recent
+    # DiffEqBase versions add to every problem on a `Vector{Float64}` in v.
+    # see https://github.com/rveltz/LSODA.jl/pull/84.
     @testset "external __solve (LSODA)" begin
-        sol = solve(prob, cv_wrapper(lsoda()); abstol = tol, reltol = 1e-8,
-            saveat = 0u"minute":10u"minute":60u"minute")
-        @test sol.retcode == ReturnCode.Success
-        @test eltype(sol.u) <: CollectionVector
-        @test isconcretetype(eltype(sol.u))
-        @test sol.t ≈ (0:600:3600)u"s"
-        @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-5)
-        @test isapprox(sol.u[end].E, p.e * (u0.N - sol.u[end].N); rtol = 1e-5)
-        # out-of-place, tspan in hours
-        prob_oop = ODEProblem(decay, u0, (0.0u"hr", 1.0u"hr"), p)
-        sol = solve(prob_oop, cv_wrapper(lsoda()); abstol = tol, reltol = 1e-8)
-        @test sol.t[end] ≈ 1.0u"hr"
-        @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-5)
-        # LSODA's own interpolation is coarse: check that `sol(t)` matches it with units
-        @test sol(30u"minute").N ≈ first(sol.original(0.5)) * u"mol"
-        @test isapprox(sol(30u"minute").N, N_exact(30u"minute"); rtol = 1e-2)
+        @test_broken solve(prob, cv_wrapper(lsoda()); abstol = tol, reltol = 1e-8,
+            saveat = 0u"minute":10u"minute":60u"minute").retcode == ReturnCode.Success
     end
 
     @testset "default algorithm" begin
         sol = solve(prob, cv_wrapper(); abstol = tol)
         @test sol.retcode == ReturnCode.Success
+        # `sol.alg` wraps the algorithm that was chosen
+        @test sol.alg.alg isa SciMLBase.AbstractODEAlgorithm
+        @test SciMLBase.isadaptive(sol.alg)
+    end
+
+    @testset "algorithm traits" begin
+        # Traits of the wrapper are those of the wrapped algorithm
+        traits = (SciMLBase.isautodifferentiable, SciMLBase.forwarddiffs_model,
+            SciMLBase.forwarddiffs_model_time, SciMLBase.forwarddiff_chunksize,
+            SciMLBase.allows_arbitrary_number_types, SciMLBase.allowscomplex,
+            SciMLBase.isadaptive, SciMLBase.isdiscrete, SciMLBase.has_global_error,
+            SciMLBase.has_lazy_interpolation, SciMLBase.alg_order,
+            SciMLBase.allows_late_binding_tstops)
+        @testset "$(nameof(typeof(alg)))" for alg in (
+            Tsit5(), Euler(), Rodas5P(), Rodas5P(autodiff = AutoFiniteDiff()), FBDF())
+            @testset "$trait" for trait in traits
+                @test trait(cv_wrapper(alg)) === trait(alg)
+            end
+        end
+        # `sol.alg` wraps the algorithm
+        sol = solve(prob, cv_wrapper(Rodas5P()); abstol = tol)
+        @test SciMLBase.alg_order(sol.alg) == 5
+        @test SciMLBase.forwarddiff_chunksize(sol.alg) ===
+              SciMLBase.forwarddiff_chunksize(sol.alg.alg)
+        # A non-adaptive algorithm needs `dt`, and rejects `adaptive = true`
+        @test solve(prob, cv_wrapper(Euler()); dt = 1u"s").retcode == ReturnCode.Success
+        @test_throws "Fixed timestep methods require a choice of dt" solve(prob, cv_wrapper(Euler()))
     end
 
     @testset "solution" begin

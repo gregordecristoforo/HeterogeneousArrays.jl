@@ -36,10 +36,7 @@ Rosenbrock, BDF, ...) work, including with ForwardDiff.
 Fields can hold complex numbers and complex quantities. They are stored as their real and
 imaginary parts, so the solver and its Jacobian work with respect to these real parts; the
 Jacobian is therefore also correct for a right-hand side that is not holomorphic (e.g. one
-using `conj` or `abs2`). For an in-place, unit-free problem using ForwardDiff, construct its
-function with `ODEFunction{true, SciMLBase.FullSpecialize}(f!)`: SciML's default
-specialization can wrap the original function for plain inputs before `cv_wrapper` supplies
-Dual-valued states.
+using `conj` or `abs2`).
 
 # Keyword arguments
 - `tspan` (in the problem) sets the unit of the independent variable. `dt`, `dtmin`, `dtmax`,

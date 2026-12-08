@@ -2,12 +2,12 @@ module HeterogeneousArraysSciMLBaseExt
 
 # Implementation of `cv_wrapper` (documented in src/solver_wrapper.jl).
 #
-# `solve(prob, cv_wrapper(alg); kwargs...)` runs DiffEqBase's normal `solve` checks and then
-# calls `SciMLBase.__solve(prob, ::CVWrapper; kwargs...)` below. There we
+# `solve(prob, cv_wrapper(alg); kwargs...)` dispatches to the `solve` method below. There we
 #   1. build the same problem on the unitless storage `rawdata(u0)`, with times in the unit
 #      of `tspan`, and an ODE function (`RawRHS`) that re-attaches the units before calling
 #      the user's function,
-#   2. solve that plain-Vector problem with the wrapped algorithm (so Jacobian-based solvers
+#   2. `solve` that plain-Vector problem with the wrapped algorithm, so the algorithm gets
+#      the same preparation and checks as without the wrapper (and Jacobian-based solvers
 #      work),
 #   3. return the solution with the units attached again: an `ODESolution` on the user's
 #      problem, interpolated through `CVInterpolation`.
@@ -35,13 +35,16 @@ HeterogeneousArrays.cv_wrapper(alg = nothing) = CVWrapper(alg)
 # name. Adds a `show` method for CVWrapper only; nothing else is affected.
 Base.show(io::IO, w::CVWrapper) = print(io, "cv_wrapper(", something(w.alg, ""), ")")
 
-# DiffEqBase checks these traits on the unitful problem before calling `__solve`:
-# without `allows_arbitrary_number_types` it would reject the Quantity `tspan`, and without
-# `allowscomplex` it would reject a CollectionVector with a complex field (complex `eltype`).
-# The wrapped algorithm only sees the real storage.
-SciMLBase.allows_arbitrary_number_types(::CVWrapper) = true
-SciMLBase.allowscomplex(::CVWrapper) = true
-SciMLBase.isadaptive(w::CVWrapper) = w.alg === nothing || SciMLBase.isadaptive(w.alg)
+# Algorithm traits are those of the wrapped algorithm. `solve` never asks the wrapper (it
+# only asks the wrapped algorithm, about the raw problem). These serve code that inspects
+# `sol.alg`. Traits owned by solver packages (e.g. OrdinaryDiffEqCore's `isfsal`) are not
+# covered: query them on `sol.alg.alg`.
+for trait in (:isautodifferentiable, :forwarddiffs_model, :forwarddiffs_model_time,
+    :forwarddiff_chunksize, :allows_arbitrary_number_types, :allowscomplex, :isadaptive,
+    :isdiscrete, :has_global_error, :has_lazy_interpolation, :alg_order,
+    :allows_late_binding_tstops)
+    @eval SciMLBase.$trait(w::CVWrapper) = SciMLBase.$trait(w.alg)
+end
 
 ## Field types of the time and of the derivatives
 
@@ -167,11 +170,19 @@ function raw_kwargs(SU, u0raw, tft; kwargs...)
     return NamedTuple(kw)  # all other keyword arguments are passed on unchanged
 end
 
-function SciMLBase.__solve(prob::SciMLBase.AbstractODEProblem, w::CVWrapper, args...;
-        kwargs...)
-    prob.u0 isa CollectionVector || throw(ArgumentError(
-        "cv_wrapper needs a CollectionVector as u0, got a $(typeof(prob.u0))"))
-    SU = shapeof(prob.u0)
+# This is a method of `solve` and not of `__solve`: what DiffEqBase's `solve` does before
+# `__solve` (wrapping the ODE function for the number types the algorithm will call it
+# with, `prepare_alg`, checking the algorithm against the problem and the keyword arguments,
+# choosing the default algorithm, etc.) must happen for the wrapped algorithm and the raw
+# problem. We don't need it to work on the wrapper itself.
+function SciMLBase.solve(prob::SciMLBase.AbstractODEProblem, w::CVWrapper, args...;
+        u0 = nothing, kwargs...)
+    prob.f isa SciMLBase.ODEFunction || throw(ArgumentError(
+        "cv_wrapper needs a problem with an ODEFunction, got a $(nameof(typeof(prob.f)))"))
+    u0 = something(u0, prob.u0)
+    u0 isa CollectionVector || throw(ArgumentError(
+        "cv_wrapper needs a CollectionVector as u0, got a $(typeof(u0))"))
+    SU = shapeof(u0)
     tft = time_field_type(first(prob.tspan))
     iip = SciMLBase.isinplace(prob)
     # Same problem on the raw storage. `p` is passed unchanged (the user's function gets
@@ -179,17 +190,19 @@ function SciMLBase.__solve(prob::SciMLBase.AbstractODEProblem, w::CVWrapper, arg
     rhs = RawRHS{iip, SU, derivative_shape(SU, tft), typeof(prob.f.f), tft}(prob.f.f)
     f = SciMLBase.ODEFunction{iip, SciMLBase.specialization(prob.f)}(rhs)
     tspan = strip_time(tft, prob.tspan, :tspan)
-    rawprob = SciMLBase.ODEProblem{iip}(f, copy(rawdata(prob.u0)), tspan, prob.p)
+    rawprob = SciMLBase.ODEProblem{iip}(f, copy(rawdata(u0)), tspan, prob.p)
 
-    rawkw = raw_kwargs(SU, rawprob.u0, tft; kwargs...)
-    rawsol = SciMLBase.__solve(rawprob, w.alg, args...; rawkw...)
+    # Keyword arguments stored in the problem are translated together with those of the
+    # call, which take precedence.
+    rawkw = raw_kwargs(SU, rawprob.u0, tft; prob.kwargs..., kwargs...)
+    alg = w.alg === nothing ? () : (w.alg,)
+    rawsol = SciMLBase.solve(rawprob, alg..., args...; rawkw...)
     return SciMLBase.build_solution(rawsol, w, prob, SU, tft)
 end
 
 # The integrator interface (`init`, `step!`, ...) is not supported: it would need an
-# integrator wrapper with units (also needed for callbacks). Without this method `init`
-# would fall back to DiffEqBase's default and fail with an unrelated error.
-function SciMLBase.__init(::SciMLBase.AbstractODEProblem, ::CVWrapper, args...; kwargs...)
+# integrator wrapper with units (also needed for callbacks).
+function SciMLBase.init(::SciMLBase.AbstractODEProblem, ::CVWrapper, args...; kwargs...)
     throw(ArgumentError("cv_wrapper supports `solve` only; the integrator interface " *
                         "(`init`, `step!`, ...) is not implemented yet"))
 end
@@ -227,7 +240,7 @@ function SciMLBase.build_solution(rawsol::SciMLBase.AbstractODESolution, w::CVWr
         prob::SciMLBase.AbstractODEProblem, SU, tft)
     u = [attach(SU, x) for x in rawsol.u]
     t = map(x -> attachelement(tft, x), rawsol.t)
-    return SciMLBase.build_solution(prob, w, t, u;
+    return SciMLBase.build_solution(prob, CVWrapper(rawsol.alg), t, u;
         interp = CVInterpolation(rawsol, SU, tft), dense = rawsol.dense,
         alg_choice = rawsol.alg_choice, calculate_error = false, stats = rawsol.stats,
         retcode = rawsol.retcode, original = rawsol)

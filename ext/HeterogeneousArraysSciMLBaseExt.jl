@@ -107,23 +107,209 @@ function (r::RawRHS{true, SU, SD, F, TU})(du, u, p, t) where {SU, SD, F, TU}
     r.f(attach(SD, du), attach(SU, u), p, attachelement(TU, t))
     return nothing
 end
-# Out-of-place: pass through f's own storage when it already has the shape and units of SD;
-# otherwise copy into SD, which converts units and checks the fields. Pass-through is what a
-# plain out-of-place function already promises (fresh vector per call, solver owns it).
+# Out-of-place: the result goes through `raw_result` with the shape SD.
 function (r::RawRHS{false, SU, SD, F, TU})(u, p, t) where {SU, SD, F, TU}
-    du = r.f(attach(SU, u), p, attachelement(TU, t))
-    data = rawdata(du)
-    if shapeof(du) == SD && typeof(data) === typeof(u)
-        return data  # f's own storage is already what the solver expects
-    end
-    out = attach(SD, similar(u))
-    copyto!(out, du)
+    return raw_result(SD, r.f(attach(SU, u), p, attachelement(TU, t)), u)
+end
+
+# Converts `y`, the CollectionVector returned by an out-of-place user function, to the raw
+# vector the solver expects: shape `S`, same array type as the solver's array `like`.
+# `y`'s own storage is returned when it already has that shape and array type. Otherwise
+# `y` is copied into a new vector of shape `S`, which converts the units and throws if the
+# fields do not match.
+function raw_result(S, y, like)
+    y isa CollectionVector || throw(ArgumentError(
+        "cv_wrapper: an out-of-place function returned a $(typeof(y)); it must return a " *
+        "CollectionVector"))
+    data = rawdata(y)
+    shapeof(y) == S && typeof(data) === typeof(like) && return data
+    out = attach(S, similar(like))
+    copyto!(out, y)
     return rawdata(out)
+end
+
+## Wrapper for other user functions on raw storage
+# For things like `jac`, `tgrad`, `jvp`, `mass_matrix`, which are called by the solver with
+# the raw storage but potentially call a user's function with units.
+#
+# `RawFunction{N, ARGS, RET, TU}(f)` is called by the solver with `N` raw arguments and calls
+# `f` with each argument converted as `ARGS` (an `N`-tuple):
+#     a shape (NamedTuple)  --> wrap as a CollectionVector with that shape
+#     TimeArg()             --> attach the field_type `TU` of `tspan`
+#     nothing               --> unchanged (e.g. parameters, raw matrices)
+# and converts `f`'s result as `RET`:
+#     Discard()             --> `nothing` is returned (in-place functions)
+#     nothing               --> returned unchanged (raw matrices, Bool, String, ...)
+#     a shape (NamedTuple)  --> convert to raw storage with `raw_result`
+#
+# The conversions are type parameters, so they are resolved at compile time.
+# Actual recipes/tables (ARGS and RET) for each function are defined further down.
+
+struct TimeArg end
+struct Discard end
+
+struct RawFunction{N, ARGS, RET, TU, F} <: Function
+    f::F
+end
+function RawFunction{N, ARGS, RET, TU}(f) where {N, ARGS, RET, TU}
+    return RawFunction{N, ARGS, RET, TU, typeof(f)}(f)
+end
+
+raw_function(::Nothing, args, ret, tft) = nothing
+raw_function(f, args, ret, tft) = RawFunction{length(args), args, ret, tft}(f)
+
+@inline attach_arg(S::NamedTuple, tft, x) = attach(S, x)
+@inline attach_arg(::TimeArg, tft, x) = attachelement(tft, x)
+@inline attach_arg(::Nothing, tft, x) = x
+
+@inline raw_return(::Discard, y, x1) = nothing
+@inline raw_return(::Nothing, y, x1) = y
+@inline raw_return(S::NamedTuple, y, x1) = raw_result(S, y, x1)
+
+# The recipe `ARGS` must reach `attach` as a compile-time constant, since the shape decides
+# the type of the CollectionVector. Must be inlined.
+@inline attach_args(tft, ::Tuple{}, ::Tuple{}) = ()
+@inline function attach_args(tft, specs::Tuple, xs::Tuple)
+    return (attach_arg(specs[1], tft, xs[1]),
+        attach_args(tft, Base.tail(specs), Base.tail(xs))...)
+end
+
+@inline function call_attached(
+        a::RawFunction{N, ARGS, RET, TU}, xs...) where {N, ARGS, RET, TU}
+    return raw_return(RET, a.f(attach_args(TU, ARGS, xs)...), xs[1])
+end
+
+# One method per number of arguments: SciMLBase tells in-place from out-of-place functions
+# by the number of arguments of their methods.
+(a::RawFunction{3})(x1, x2, x3) = call_attached(a, x1, x2, x3)
+(a::RawFunction{4})(x1, x2, x3, x4) = call_attached(a, x1, x2, x3, x4)
+(a::RawFunction{5})(x1, x2, x3, x4, x5) = call_attached(a, x1, x2, x3, x4, x5)
+
+## The fields of the ODEFunction
+#
+# Every field of SciMLBase's ODEFunction is listed here, as one of
+#   Wrap()          a function of the state and time (gets a `RawFunction`)
+#   Pass()          acts on the raw storage slots and is passed on unchanged
+#   Refuse()        not supported: setting it throws
+# A field missing from this list makes `solve` throw, so that a field added to ODEFunction
+# is never dropped silently.
+
+struct Wrap end
+struct Pass end
+struct Refuse end
+
+const ODEFUNCTION_FIELDS = (
+    f = Wrap(),
+    mass_matrix = Pass(),
+    analytic = Refuse(),
+    tgrad = Wrap(),
+    jac = Wrap(),
+    jvp = Wrap(),
+    vjp = Refuse(),
+    jac_prototype = Pass(),
+    sparsity = Pass(),
+    Wfact = Refuse(),
+    Wfact_t = Refuse(),
+    W_prototype = Pass(),
+    paramjac = Refuse(),
+    vjp_p = Refuse(),
+    observed = Refuse(),
+    colorvec = Pass(),
+    sys = Refuse(),
+    initialization_data = Refuse(),
+    nlstep_data = Refuse()
+)
+
+# `n` is the number of raw storage slots of u0.
+function check_fields(f::SciMLBase.ODEFunction, n)
+    unknown = setdiff(fieldnames(typeof(f)), keys(ODEFUNCTION_FIELDS))
+    isempty(unknown) || throw(ArgumentError(
+        "cv_wrapper does not know the ODEFunction field(s) $(Tuple(unknown)), so it " *
+        "cannot tell whether they need units"))
+    for (name, kind) in pairs(ODEFUNCTION_FIELDS)
+        check_field(kind, f, name, n)
+    end
+    return nothing
+end
+check_field(::Wrap, f, name, n) = nothing
+function check_field(::Refuse, f, name, n)
+    # An unset field is `nothing`, except `observed`, which holds a default function.
+    isset = name === :observed ? SciMLBase.has_observed(f) : getfield(f, name) !== nothing
+    isset &&
+        throw(ArgumentError("cv_wrapper: the ODEFunction field `$name` is not supported"))
+    return nothing
+end
+# Pass-through fields act on the raw storage slots (a complex element takes two).
+function check_field(::Pass, f, name, n)
+    value = getfield(f, name)
+    value isa SciMLBase.AbstractSciMLOperator && throw(ArgumentError(
+        "cv_wrapper does not support a SciMLOperator as the ODEFunction field `$name`: " *
+        "its update functions would be called with the solver's raw values, without units"))
+    value isa AbstractMatrix && size(value) != (n, n) &&
+        throw(DimensionMismatch(
+            "cv_wrapper: the ODEFunction field `$name` has size $(size(value)), but u0 has " *
+            "$n raw storage slots (a complex element takes two), so it must be $n×$n"))
+    value isa AbstractVector && length(value) != n &&
+        throw(DimensionMismatch(
+            "cv_wrapper: the ODEFunction field `$name` has length $(length(value)), but u0 " *
+            "has $n raw storage slots (a complex element takes two)"))
+    return nothing
+end
+
+# The ODEFunction on raw storage.
+# SD2 is the shape of the second time derivative of u (for `tgrad`).
+function raw_odefunction(f::SciMLBase.ODEFunction, SU, SD, tft, iip, n)
+    check_fields(f, n)
+    SD2 = derivative_shape(SU, tft, 2)
+    rhs = RawRHS{iip, SU, SD, typeof(f.f), tft}(f.f)
+    jac, tgrad, jvp = if iip
+        (raw_function(f.jac, (nothing, SU, nothing, TimeArg()), Discard(), tft),
+            raw_function(f.tgrad, (SD2, SU, nothing, TimeArg()), Discard(), tft),
+            raw_function(f.jvp, (SD, SU, SU, nothing, TimeArg()), Discard(), tft))
+    else
+        (raw_function(f.jac, (SU, nothing, TimeArg()), nothing, tft),
+            raw_function(f.tgrad, (SU, nothing, TimeArg()), SD2, tft),
+            raw_function(f.jvp, (SU, SU, nothing, TimeArg()), SD, tft))
+    end
+    return SciMLBase.ODEFunction{iip, SciMLBase.specialization(f)}(rhs;
+        mass_matrix = f.mass_matrix, tgrad, jac, jvp,
+        jac_prototype = f.jac_prototype, sparsity = f.sparsity,
+        W_prototype = f.W_prototype, colorvec = f.colorvec)
 end
 
 ## Translating the problem and the keyword arguments
 
+# Every keyword argument of `solve` is in exactly one of these groups. Any other keyword
+# throws, so that a keyword whose value lives in state space never reaches the solver
+# without units.
+#
+# Translated: times, tolerances (`raw_abstol`, `raw_reltol`), and functions of the state
+# and time.
 const TIME_KWARGS = (:dt, :dtmin, :dtmax, :saveat, :tstops, :d_discontinuities)
+# Called with (u, p, t) or (dt, u, p, t): `u` gets the shape `SU` of u0, `dt` and `t` the
+# unit of `tspan`.
+function function_kwargs(SU)
+    return (isoutofdomain = (SU, nothing, TimeArg()),
+        unstable_check = (TimeArg(), SU, nothing, TimeArg()),
+        progress_message = (TimeArg(), SU, nothing, TimeArg()))
+end
+# Refused, with the reason.
+const REFUSED_KWARGS = (
+    step_limiter = "it would be called with the raw integrator, without units",
+    stage_limiter = "it would be called with the solver's raw values, without units",
+    save_idxs = "it indexes the raw storage. Index the solution (`sol(t; idxs)`, " *
+                "`sol.u[i].name`) instead"
+)
+# Passed on unchanged: they involve neither the state nor the time. `internalnorm(x, t)` is
+# among them because its arguments have no single unit: it gets raw numbers and the raw time.
+const PASSED_KWARGS = (
+    :dense, :save_everystep, :save_on, :save_start, :save_end, :save_discretes,
+    :initialize_save, :adaptive, :force_dtmin, :controller, :failfactor, :calck,
+    :maxiters, :maxtime, :internalnorm, :verbose, :merge_callbacks, :progress,
+    :progress_steps, :progress_name, :progress_id, :timeseries_errors, :dense_errors,
+    :calculate_error, :wrap, :initializealg, :alg_hints, :kwargshandle, :sensealg,
+    :advance_to_tstop, :stop_at_next_tstop, :resume_dt_after_tstop, :alias, :alias_u0
+)
 
 # abstol per field, as raw numbers in the units of u0. A NamedTuple or CollectionVector is
 # copied field by field into the shape of u0 (`copyto!` converts units and checks that the
@@ -133,10 +319,18 @@ function raw_abstol(SU, u0raw, tol)
         "cv_wrapper: `abstol = $tol` has no unit. Give it per field with units, as a " *
         "NamedTuple like `(x = 1e-6u\"m\", v = 1e-6u\"m/s\")` or a CollectionVector."))
     tol isa CollectionVector && (tol = NamedTuple(tol))
-    tol isa NamedTuple && (tol = CollectionVector(complex_tolerances(SU, tol)))
+    tol isa NamedTuple || throw(ArgumentError(
+        "cv_wrapper: `abstol` must be given per field, as a NamedTuple or a " *
+        "CollectionVector with the fields of u0; got a $(typeof(tol))"))
     out = attach(SU, similar(u0raw))
-    copyto!(out, tol)
+    copyto!(out, CollectionVector(complex_tolerances(SU, tol)))
     return rawdata(out)
+end
+# reltol is dimensionless and applies to every storage slot.
+function raw_reltol(tol)
+    tol isa Real || throw(ArgumentError(
+        "cv_wrapper: `reltol` must be a plain real number, got $tol of type $(typeof(tol))"))
+    return tol
 end
 
 # A complex field stores the real and the imaginary part in separate slots, each with its
@@ -152,6 +346,14 @@ bothparts(v::AbstractArray) = map(bothparts, v)
 bothparts(v::Union{Real, Unitful.AbstractQuantity{<:Real}}) = v * (1 + im)
 bothparts(v) = v
 
+function unsupported_kwarg_message(k)
+    haskey(REFUSED_KWARGS, k) &&
+        return "cv_wrapper does not support the keyword argument `$k`: " *
+               getfield(REFUSED_KWARGS, k)
+    return "cv_wrapper has not classified the keyword argument `$k`, so it cannot tell " *
+           "whether its value needs units"
+end
+
 function raw_kwargs(SU, u0raw, tft; kwargs...)
     kw = Dict{Symbol, Any}(kwargs)
     # Callbacks would be called with the raw integrator (no units): refuse them for now.
@@ -163,11 +365,49 @@ function raw_kwargs(SU, u0raw, tft; kwargs...)
         throw(ArgumentError("cv_wrapper does not support callbacks yet"))
     # Not forwarded: some solvers (LSODA) reject any `callback` keyword, even an empty one.
     delete!(kw, :callback)
+    funcs = function_kwargs(SU)
+    for k in keys(kw)
+        k in TIME_KWARGS || k in (:abstol, :reltol) || haskey(funcs, k) ||
+            k in PASSED_KWARGS || throw(ArgumentError(unsupported_kwarg_message(k)))
+    end
     for k in TIME_KWARGS
         haskey(kw, k) && (kw[k] = strip_time(tft, kw[k], k))
     end
+    for (k, args) in pairs(funcs)
+        haskey(kw, k) && (kw[k] = raw_function(kw[k], args, nothing, tft))
+    end
     haskey(kw, :abstol) && (kw[:abstol] = raw_abstol(SU, u0raw, kw[:abstol]))
-    return NamedTuple(kw)  # all other keyword arguments are passed on unchanged
+    haskey(kw, :reltol) && (kw[:reltol] = raw_reltol(kw[:reltol]))
+    return NamedTuple(kw)
+end
+
+# The problem `prob` on the raw storage. `u0`, `p` and `tspan` replace those of the problem
+# when given. The unit of time is then that of the given `tspan`. Returns the user's problem
+# with these applied, the raw problem, the raw keyword arguments, the shape of u and the
+# field type of the time.
+function raw_problem(prob::SciMLBase.AbstractODEProblem;
+        u0 = nothing, p = nothing, tspan = nothing, kwargs...)
+    prob.f isa SciMLBase.ODEFunction || throw(ArgumentError(
+        "cv_wrapper needs a problem with an ODEFunction, got a $(nameof(typeof(prob.f)))"))
+    u0 === nothing || (prob = SciMLBase.remake(prob; u0))
+    p === nothing || (prob = SciMLBase.remake(prob; p))
+    tspan === nothing || (prob = SciMLBase.remake(prob; tspan))
+    u0 = prob.u0
+    u0 isa CollectionVector || throw(ArgumentError(
+        "cv_wrapper needs a CollectionVector as u0, got a $(typeof(u0))"))
+    SU = shapeof(u0)
+    tft = time_field_type(first(prob.tspan))
+    iip = SciMLBase.isinplace(prob)
+    # Same problem on the raw storage. `p` is passed unchanged (the user's functions get
+    # it as-is), and the specialization of the user's ODEFunction is kept.
+    f = raw_odefunction(
+        prob.f, SU, derivative_shape(SU, tft), tft, iip, length(rawdata(u0)))
+    rawtspan = strip_time(tft, prob.tspan, :tspan)
+    rawprob = SciMLBase.ODEProblem{iip}(f, copy(rawdata(u0)), rawtspan, prob.p)
+    # Keyword arguments stored in the problem are translated together with those of the
+    # call, which take precedence.
+    rawkw = raw_kwargs(SU, rawprob.u0, tft; prob.kwargs..., kwargs...)
+    return prob, rawprob, rawkw, SU, tft
 end
 
 # This is a method of `solve` and not of `__solve`: what DiffEqBase's `solve` does before
@@ -176,25 +416,8 @@ end
 # choosing the default algorithm, etc.) must happen for the wrapped algorithm and the raw
 # problem. We don't need it to work on the wrapper itself.
 function SciMLBase.solve(prob::SciMLBase.AbstractODEProblem, w::CVWrapper, args...;
-        u0 = nothing, kwargs...)
-    prob.f isa SciMLBase.ODEFunction || throw(ArgumentError(
-        "cv_wrapper needs a problem with an ODEFunction, got a $(nameof(typeof(prob.f)))"))
-    u0 = something(u0, prob.u0)
-    u0 isa CollectionVector || throw(ArgumentError(
-        "cv_wrapper needs a CollectionVector as u0, got a $(typeof(u0))"))
-    SU = shapeof(u0)
-    tft = time_field_type(first(prob.tspan))
-    iip = SciMLBase.isinplace(prob)
-    # Same problem on the raw storage. `p` is passed unchanged (the user's function gets
-    # it as-is), and the specialization of the user's ODEFunction is kept.
-    rhs = RawRHS{iip, SU, derivative_shape(SU, tft), typeof(prob.f.f), tft}(prob.f.f)
-    f = SciMLBase.ODEFunction{iip, SciMLBase.specialization(prob.f)}(rhs)
-    tspan = strip_time(tft, prob.tspan, :tspan)
-    rawprob = SciMLBase.ODEProblem{iip}(f, copy(rawdata(u0)), tspan, prob.p)
-
-    # Keyword arguments stored in the problem are translated together with those of the
-    # call, which take precedence.
-    rawkw = raw_kwargs(SU, rawprob.u0, tft; prob.kwargs..., kwargs...)
+        kwargs...)
+    prob, rawprob, rawkw, SU, tft = raw_problem(prob; kwargs...)
     alg = w.alg === nothing ? () : (w.alg,)
     rawsol = SciMLBase.solve(rawprob, alg..., args...; rawkw...)
     return SciMLBase.build_solution(rawsol, w, prob, SU, tft)

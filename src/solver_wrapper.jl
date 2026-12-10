@@ -38,18 +38,38 @@ imaginary parts, so the solver and its Jacobian work with respect to these real 
 Jacobian is therefore also correct for a right-hand side that is not holomorphic (e.g. one
 using `conj` or `abs2`).
 
+# ODEFunction fields
+The functions in the problem's `ODEFunction` are called like the right-hand side: `u` (and
+`v`) as `CollectionVector`s, `t` with the unit of `tspan`, `p` as given.
+- `jac(J, u, p, t)` / `jac(u, p, t)`: `J` is the raw matrix `∂(raw du)/∂(raw u)`, with `du` and
+  `u` in the units of the derivative and of `u0`, one row and column per storage slot (a
+  complex element has two slots, its real and imaginary part).
+- `tgrad(dT, u, p, t)` / `tgrad(u, p, t)`: `dT` has the units of `u` per unit of time squared.
+- `jvp(Jv, v, u, p, t)` / `jvp(v, u, p, t)`: `Jv` has the units of `du`, `v` those of `u`.
+- `mass_matrix`, `jac_prototype`, `sparsity`, `colorvec`, `W_prototype` act on the raw storage
+  slots and are passed on unchanged. SciMLOperators are rejected.
+- `analytic`, `vjp`, `paramjac`, `vjp_p`, `Wfact`, `Wfact_t`, `observed`, `sys`,
+  `initialization_data` and `nlstep_data` are not supported: setting them throws an error.
+
 # Keyword arguments
-- `tspan` (in the problem) sets the unit of the independent variable. `dt`, `dtmin`, `dtmax`,
-  `saveat`, `tstops` and `d_discontinuities` must have the same dimension.
+- `tspan` sets the unit of the independent variable. Given to `solve`, it replaces that of
+  the ODE problem (as `u0` and `p` do). `dt`, `dtmin`, `dtmax`, `saveat`, `tstops` and
+  `d_discontinuities` must have the same dimension.
 - `abstol` is given per field, as a `NamedTuple` (`(N = 1e-9u"mol", E = 1e-3u"J")`, with an
   array for an array field) or a `CollectionVector` with the same fields. A plain number is
   rejected since its unit would be ambiguous. For a complex field, a real tolerance
   (`(z = 1e-9u"m",)`) applies to both the real and the imaginary part, and a complex one
   (`(z = (1e-9 + 1e-6im)u"m",)`) gives them separately. Without `abstol`, the solver default
   applies to the raw values, i.e. in the units of the problem's `u0`.
-- `reltol` is a plain (dimensionless) number.
-- Callbacks are not supported yet and throw an error. Other keyword arguments are passed on
-  to the solver unchanged.
+- `reltol` is a plain real number, applied to every storage slot.
+- `isoutofdomain(u, p, t)`, `unstable_check(dt, u, p, t)` and `progress_message(dt, u, p, t)`
+  get `u` as a `CollectionVector` and `dt`, `t` with the unit of `tspan`.
+- `internalnorm(x, t)` is passed on unchanged and gets raw numbers and the raw time.
+- Callbacks, `step_limiter`, `stage_limiter` and `save_idxs` throw an error.
+- Keyword arguments that involve neither the state nor the time (`maxiters`, `adaptive`,
+  `save_everystep`, `dense`, `controller`, `verbose`, `progress`, `initializealg`, ...) are
+  passed on unchanged. Any other keyword argument throws an error, including
+  solver-specific ones that the wrapper does not know.
 - Only `solve` is supported: the integrator interface (`init`, `step!`, ...) throws an error.
 
 # Solution

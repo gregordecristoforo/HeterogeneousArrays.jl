@@ -19,4 +19,5 @@ using OffsetArrays
     include("test_collectionvector_broadcasting.jl")
     include("test_collectionvector_reductions.jl")
     include("test_cv_wrapper.jl")
+    include("test_cv_wrapper_fields_kwargs.jl")
 end

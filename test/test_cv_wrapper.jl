@@ -98,7 +98,9 @@ end
         k, L = 2.0u"s^-1", 1.0u"m"
         u0 = CollectionVector(z = (1.0 + 2.0im)u"m")
         tspan = (0.0u"s", 0.5u"s")
-        @testset "$g" for g in (exp, sin, log)
+        Ext = Base.get_extension(HeterogeneousArrays, :HeterogeneousArraysSciMLBaseExt)
+        SU = HeterogeneousArrays.shapeof(u0)
+        @testset "$g" for (g, dg) in ((exp, exp), (sin, cos), (log, inv))
             rhs!(du, u, p, t) = (du.z = -k * L * g(u.z / L); nothing)
             rhs(u, p, t) = CollectionVector(z = -k * L * g(u.z / L))
             reference = solve(ODEProblem(rhs!, u0, tspan), cv_wrapper(Tsit5());
@@ -109,6 +111,16 @@ end
                 @test sol.retcode == ReturnCode.Success
                 @test abs(sol.u[end].z - reference.u[end].z) < 1e-8u"m"
             end
+            # The Jacobian of the function the solver sees, which maps raw storage
+            # (re z, im z) in meters to its time derivative in m/s. g is holomorphic with
+            # derivative dg, so with d = -k dg(z / L) the exact Jacobian is
+            # [re d  -im d; im d  re d].
+            raw_rhs! = Ext.RawRHS{true, SU, Ext.derivative_shape(SU, u"s"), typeof(rhs!),
+                u"s"}(rhs!)
+            x, y = 0.3, -0.7
+            J = ForwardDiff.jacobian((du, u) -> raw_rhs!(du, u, nothing, 0.0), zeros(2), [x, y])
+            d = ustrip(u"s^-1", -k * dg(complex(x, y) * u"m" / L))
+            @test J ≈ [real(d) -imag(d); imag(d) real(d)]
         end
     end
 

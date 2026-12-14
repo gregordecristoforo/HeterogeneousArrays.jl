@@ -68,6 +68,9 @@ end
 #                                          read and written by reinterpreting their slots in the
 #                                          storage vector, so every real-number component of this
 #                                          type must be a `T` (see `haslayout`)
+#   slot_tolerances(ft, tol) -> element    (optional) meaning of a plain real `abstol` in the
+#                                          solver wrapper, for a field of type `ft` whose
+#                                          element takes several slots
 # A value `q` is stored as `convert(elementtype(T, ft), q)`: this must succeed for every value
 # that belongs in the field and throw for any other.
 
@@ -120,6 +123,26 @@ fieldlen(v) = 1
 # slot type (e.g. a ForwardDiff.Dual).
 stripelement(::Type{T}, ft, q) where {T} = reinterpret(T, convert(elementtype(T, ft), q))
 attachelement(ft, x) = reinterpret(elementtype(typeof(x), ft), x)
+
+# `slot_tolerances(ft, tol)` turns the absolute tolerance `tol` given for one element of a
+# field of type `ft` into one tolerance per storage slot. The result has the element type of
+# the field, and each of its slots holds the tolerance of that slot: for a complex field,
+# `slot_tolerances(ft, 1e-6)` is `1e-6 + 1e-6im`. The solver wrapper calls this for the
+# fields whose element takes several slots. An element that takes one slot has one
+# tolerance, which is stored with `convert` like any value of the field.
+# A tolerance that is already an element of the field is returned as is. A plain real number
+# is rejected unless a method below says how it is distributed over the slots: `convert`
+# to the element type does not answer that (`convert(ComplexF64, 1e-6)` is `1e-6 + 0.0im`).
+slot_tolerances(ft, tol) = tol
+function slot_tolerances(ft, tol::Real)
+    throw(ArgumentError(
+        "the tolerance $tol is a plain real number, and an element of a field of type $ft " *
+        "takes several storage slots. Give the tolerance as an element of the field, or " *
+        "define `HeterogeneousArrays.slot_tolerances(::$(typeof(ft)), tol::Real)`."))
+end
+# Complex fields: a real tolerance applies to the real and the imaginary part.
+slot_tolerances(::ComplexField, tol::Real) = tol * (1 + im)
+slot_tolerances(::ComplexField, tol::Unitful.AbstractQuantity{<:Real}) = tol * (1 + im)
 
 # The gate: check if the element type of this field is supported
 function checkelement(name, v)

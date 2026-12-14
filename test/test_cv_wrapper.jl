@@ -153,6 +153,34 @@ end
         @test J ≈ [a+b-2c*x*y -c*(x^2+3y^2); c*(3x^2+y^2) a-b+2c*x*y]
     end
 
+    @testset "abstol for a custom element type" begin
+        Ext = Base.get_extension(HeterogeneousArrays, :HeterogeneousArraysSciMLBaseExt)
+        # `Triple` takes three slots and has no `slot_tolerances` method. `TaggedNumber`
+        # takes one slot and its constructor accepts a plain real number.
+        U = CollectionVector(a = Triple(1.0, 2.0, 3.0), b = [Triple(1.0, 2.0, 3.0)],
+            c = TaggedNumber(2.0, :kg), d = 1.0u"s")
+        SU, raw = HeterogeneousArrays.shapeof(U), HeterogeneousArrays.rawdata(U)
+        a_abstol = Triple(1e-3, 1e-4, 1e-5)
+        b_abstol = [a_abstol]
+        c_abstol = TaggedNumber(1e-7, :kg)
+        d_abstol = 1e-6u"s"
+        # A tolerance given as an element sets each slot separately
+        @test Ext.raw_abstol(SU, raw, (a = a_abstol, b = b_abstol, c = c_abstol, d = d_abstol)) ==
+              [1e-3, 1e-4, 1e-5, 1e-3, 1e-4, 1e-5, 1e-7, 1e-6]
+        # A plain real tolerance for a multi-slot element is rejected without a
+        # `slot_tolerances` method
+        @test_throws "define `HeterogeneousArrays.slot_tolerances(::TripleField, tol::Real)`" Ext.raw_abstol(
+            SU, raw, (a = 1e-6, b = b_abstol, c = c_abstol, d = d_abstol))
+        @test_throws "define `HeterogeneousArrays.slot_tolerances(::TripleField, tol::Real)`" Ext.raw_abstol(
+            SU, raw, (a = a_abstol, b = [1e-6], c = c_abstol, d = d_abstol))
+        # A plain real tolerance for a one-slot element is stored with `convert`
+        @test Ext.raw_abstol(SU, raw, (a = a_abstol, b = b_abstol, c = 1e-7, d = d_abstol)) ==
+              [1e-3, 1e-4, 1e-5, 1e-3, 1e-4, 1e-5, 1e-7, 1e-6]
+        # so a unitless tolerance for a Unitful field is a unit error
+        @test_throws Unitful.DimensionError Ext.raw_abstol(
+            SU, raw, (a = a_abstol, b = b_abstol, c = c_abstol, d = 1e-6))
+    end
+
     @testset "complex abstol" begin
         Ext = Base.get_extension(HeterogeneousArrays, :HeterogeneousArraysSciMLBaseExt)
         U = CollectionVector(z = (1.0 + 2.0im)u"m", w = [1.0 + 0im, 2.0 + 0im], x = 1.0u"s")

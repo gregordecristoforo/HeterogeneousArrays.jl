@@ -123,3 +123,19 @@ HeterogeneousArrays.elementtype(::Type{Float64}, ::Vec3Field) = Vec3    # elemen
 v = CollectionVector(r = [Vec3(1, 2, 3), Vec3(4, 5, 6)], m = 2.0)
 rawdata(v)  # [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 2.0]
 ```
+
+With [`cv_wrapper`](@ref), the absolute tolerance of such a field is given as elements of the field: each `Vec3` holds the tolerances of its three storage slots. Since `v.r` contains two `Vec3` elements, `abstol.r` also needs two. Here both elements get the same tolerances, with a larger one for the third component:
+
+```julia
+tol = Vec3(1e-6, 1e-6, 1e-3)
+abstol = (r = [tol, tol], m = 1e-9)
+```
+
+A plain real number is rejected for a `Vec3` field, because it does not say how the tolerance is distributed over the three slots. To apply it to all three components of an element, define `slot_tolerances`:
+
+```julia
+HeterogeneousArrays.slot_tolerances(::Vec3Field, tol::Real) = Vec3(tol, tol, tol)
+
+# 1e-6 for the three slots of r[1], 1e-5 for the three slots of r[2]
+abstol = (r = [1e-6, 1e-5], m = 1e-9)
+```

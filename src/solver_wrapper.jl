@@ -59,8 +59,11 @@ The functions in the problem's `ODEFunction` are called like the right-hand side
   array for an array field) or a `CollectionVector` with the same fields. A plain number is
   rejected since its unit would be ambiguous. For a complex field, a real tolerance
   (`(z = 1e-9u"m",)`) applies to both the real and the imaginary part, and a complex one
-  (`(z = (1e-9 + 1e-6im)u"m",)`) gives them separately. Without `abstol`, the solver default
-  applies to the raw values, i.e. in the units of the problem's `u0`.
+  (`(z = (1e-9 + 1e-6im)u"m",)`) gives them separately. For a field of a custom element
+  type that takes several storage slots, the tolerance is an element of that type, holding
+  one tolerance per slot. A plain real number is rejected for such a field unless the type
+  defines the behavior with `HeterogeneousArrays.slot_tolerances`. Without `abstol`, the solver default applies to
+  the raw values, i.e. in the units of the problem's `u0`.
 - `reltol` is a plain real number, applied to every storage slot.
 - `isoutofdomain(u, p, t)`, `unstable_check(dt, u, p, t)` and `progress_message(dt, u, p, t)`
   get `u` as a `CollectionVector` and `dt`, `t` with the unit of `tspan`.

@@ -17,9 +17,9 @@ module HeterogeneousArraysSciMLBaseExt
 # SD = shape of du (field types of u divided by the field type of time),
 # tft = field type of the time (`field_type(t)`: its unit, or `nothing` for a plain number).
 
-using HeterogeneousArrays: HeterogeneousArrays, CollectionVector, ComplexField, rawdata,
+using HeterogeneousArrays: HeterogeneousArrays, CollectionVector, rawdata,
                            attach, shapeof, is_storable, rawtype, field_type, elementtype,
-                           slotcount, stripelement, attachelement
+                           slotcount, stripelement, attachelement, slot_tolerances
 using SciMLBase: SciMLBase
 using Unitful: Unitful
 
@@ -323,7 +323,7 @@ function raw_abstol(SU, u0raw, tol)
         "cv_wrapper: `abstol` must be given per field, as a NamedTuple or a " *
         "CollectionVector with the fields of u0; got a $(typeof(tol))"))
     out = attach(SU, similar(u0raw))
-    copyto!(out, CollectionVector(complex_tolerances(SU, tol)))
+    copyto!(out, CollectionVector(field_tolerances(eltype(u0raw), SU, tol)))
     return rawdata(out)
 end
 # reltol is dimensionless and applies to every storage slot.
@@ -333,18 +333,20 @@ function raw_reltol(tol)
     return tol
 end
 
-# A complex field stores the real and the imaginary part in separate slots, each with its
-# own tolerance. A real tolerance for a complex field (a field of `SU` with a `ComplexField`
-# field type) applies to both parts, and a complex tolerance applies separately.
-function complex_tolerances(SU, tol::NamedTuple)
+# The tolerance of each field of `tol` as an element (or an array of elements) of that field
+# in `SU`, where `T` is the type of the raw storage. An element that takes one slot has one
+# tolerance, which `copyto!` stores with `convert`. An element that takes several slots has
+# one tolerance per slot, as defined by `slot_tolerances`.
+function field_tolerances(::Type{T}, SU, tol::NamedTuple) where {T}
     vals = map(keys(tol), values(tol)) do name, v
-        haskey(SU, name) && getfield(SU, name)[2] isa ComplexField ? bothparts(v) : v
+        haskey(SU, name) || return v
+        ft = getfield(SU, name)[2]
+        slotcount(T, ft) == 1 ? v : field_tolerances(ft, v)
     end
     return NamedTuple{keys(tol)}(vals)
 end
-bothparts(v::AbstractArray) = map(bothparts, v)
-bothparts(v::Union{Real, Unitful.AbstractQuantity{<:Real}}) = v * (1 + im)
-bothparts(v) = v
+field_tolerances(ft, v) = slot_tolerances(ft, v)
+field_tolerances(ft, v::AbstractArray) = map(x -> slot_tolerances(ft, x), v)
 
 function unsupported_kwarg_message(k)
     haskey(REFUSED_KWARGS, k) &&

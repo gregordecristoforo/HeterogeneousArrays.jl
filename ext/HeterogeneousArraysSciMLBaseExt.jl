@@ -465,6 +465,9 @@ function SciMLBase.build_solution(rawsol::SciMLBase.AbstractODESolution, w::CVWr
         prob::SciMLBase.AbstractODEProblem, SU, tft)
     u = [attach(SU, x) for x in rawsol.u]
     t = map(x -> attachelement(tft, x), rawsol.t)
+    # we wrap `rawsol.alg` instead of using `w.alg`, as in specific cases (e.g. user gave
+    # `cv_wrapper() and `solve` chose a default algorithm), `rawsol.alg` is different from
+    # what was passing (e.g. in the same example w.alg would be `nothing`)
     return SciMLBase.build_solution(prob, CVWrapper(rawsol.alg), t, u;
         interp = CVInterpolation(rawsol, SU, tft), dense = rawsol.dense,
         alg_choice = rawsol.alg_choice, calculate_error = false, stats = rawsol.stats,

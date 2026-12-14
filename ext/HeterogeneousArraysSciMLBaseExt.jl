@@ -20,6 +20,7 @@ module HeterogeneousArraysSciMLBaseExt
 using HeterogeneousArrays: HeterogeneousArrays, CollectionVector, rawdata,
                            attach, shapeof, is_storable, rawtype, field_type, elementtype,
                            slotcount, stripelement, attachelement, slot_tolerances
+using LinearAlgebra: UniformScaling, isdiag
 using SciMLBase: SciMLBase
 using Unitful: Unitful
 
@@ -129,8 +130,8 @@ function raw_result(S, y, like)
 end
 
 ## Wrapper for other user functions on raw storage
-# For things like `jac`, `tgrad`, `jvp`, `mass_matrix`, which are called by the solver with
-# the raw storage but potentially call a user's function with units.
+# For things like `tgrad`, `jvp`, `isoutofdomain`, which are called by the solver with the
+# raw storage but call a user's function with units.
 #
 # `RawFunction{N, ARGS, RET, TU}(f)` is called by the solver with `N` raw arguments and calls
 # `f` with each argument converted as `ARGS` (an `N`-tuple):
@@ -203,7 +204,7 @@ const ODEFUNCTION_FIELDS = (
     mass_matrix = Pass(),
     analytic = Refuse(),
     tgrad = Wrap(),
-    jac = Wrap(),
+    jac = Refuse(),             # refused for now until we have a unit aware matrix type
     jvp = Wrap(),
     vjp = Refuse(),
     jac_prototype = Pass(),
@@ -226,9 +227,15 @@ function check_fields(f::SciMLBase.ODEFunction, n)
     isempty(unknown) || throw(ArgumentError(
         "cv_wrapper does not know the ODEFunction field(s) $(Tuple(unknown)), so it " *
         "cannot tell whether they need units"))
+    # Pass-through fields first: SciMLBase sets `jac` itself when `jac_prototype` is a
+    # SciMLOperator, and the error must name the field the user set.
     for (name, kind) in pairs(ODEFUNCTION_FIELDS)
-        check_field(kind, f, name, n)
+        kind isa Pass && check_field(kind, f, name, n)
     end
+    for (name, kind) in pairs(ODEFUNCTION_FIELDS)
+        kind isa Pass || check_field(kind, f, name, n)
+    end
+    check_mass_matrix(f.mass_matrix)
     return nothing
 end
 check_field(::Wrap, f, name, n) = nothing
@@ -256,23 +263,58 @@ function check_field(::Pass, f, name, n)
     return nothing
 end
 
+# The mass matrix `M` in `M*du = f` holds plain numbers and acts on the raw storage slots.
+# The entry [i, j] multiplies du[j] in the row whose right-hand side has the unit of du[i],
+# so it is in the unit of u[i] over the unit of u[j].
+# On the diagonal, this is a plain number independent of the units of u0.
+# Off the diagonal it is not in general, and until we have a unit aware matrix type we just
+# refuse nonzero off-diagonal entries
+function check_mass_matrix(M)
+    throw(ArgumentError("cv_wrapper: the `mass_matrix` must be a matrix or a multiple " *
+                        "of `I`, got a $(typeof(M))"))
+end
+function check_mass_matrix(M::AbstractMatrix)
+    check_mass_eltype(eltype(M))
+    isdiag(M) && return nothing
+    for I in findall(!iszero, M)
+        i, j = Tuple(I)
+        i == j && continue
+        throw(ArgumentError(
+            "cv_wrapper: the `mass_matrix` has a nonzero entry [$i, $j] off the diagonal. " *
+            "Only a diagonal mass matrix is supported: an off-diagonal entry would be in " *
+            "the unit of one field over that of another, which a matrix of plain numbers " *
+            "cannot express."))
+    end
+    return nothing
+end
+# When no `mass_matrix` arg is passed, SciMLBase sets it to `I`, which is of `UniformScaling`
+# type which is NOT an `AbstractMatrix`, so we need a separate method for it.
+check_mass_matrix(M::UniformScaling) = check_mass_eltype(eltype(M))
+function check_mass_eltype(T)
+    T <: Real || throw(ArgumentError(
+        "cv_wrapper: the `mass_matrix` has elements of type $T, but it must hold plain " *
+        "real numbers. Check that they do not carry units."))
+    return nothing
+end
+
 # The ODEFunction on raw storage.
 # SD2 is the shape of the second time derivative of u (for `tgrad`).
 function raw_odefunction(f::SciMLBase.ODEFunction, SU, SD, tft, iip, n)
     check_fields(f, n)
     SD2 = derivative_shape(SU, tft, 2)
     rhs = RawRHS{iip, SU, SD, typeof(f.f), tft}(f.f)
-    jac, tgrad, jvp = if iip
-        (raw_function(f.jac, (nothing, SU, nothing, TimeArg()), Discard(), tft),
-            raw_function(f.tgrad, (SD2, SU, nothing, TimeArg()), Discard(), tft),
+    # A `jac` writing plain numbers into the solver's matrix would be
+    #   in-place:      raw_function(f.jac, (nothing, SU, nothing, TimeArg()), Discard(), tft)
+    #   out-of-place:  raw_function(f.jac, (SU, nothing, TimeArg()), nothing, tft)
+    tgrad, jvp = if iip
+        (raw_function(f.tgrad, (SD2, SU, nothing, TimeArg()), Discard(), tft),
             raw_function(f.jvp, (SD, SU, SU, nothing, TimeArg()), Discard(), tft))
     else
-        (raw_function(f.jac, (SU, nothing, TimeArg()), nothing, tft),
-            raw_function(f.tgrad, (SU, nothing, TimeArg()), SD2, tft),
+        (raw_function(f.tgrad, (SU, nothing, TimeArg()), SD2, tft),
             raw_function(f.jvp, (SU, SU, nothing, TimeArg()), SD, tft))
     end
     return SciMLBase.ODEFunction{iip, SciMLBase.specialization(f)}(rhs;
-        mass_matrix = f.mass_matrix, tgrad, jac, jvp,
+        mass_matrix = f.mass_matrix, tgrad, jvp,
         jac_prototype = f.jac_prototype, sparsity = f.sparsity,
         W_prototype = f.W_prototype, colorvec = f.colorvec)
 end

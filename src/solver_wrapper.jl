@@ -41,13 +41,18 @@ using `conj` or `abs2`).
 # ODEFunction fields
 The functions in the problem's `ODEFunction` are called like the right-hand side: `u` (and
 `v`) as `CollectionVector`s, `t` with the unit of `tspan`, `p` as given.
-- `jac(J, u, p, t)` / `jac(u, p, t)`: `J` is the raw matrix `∂(raw du)/∂(raw u)`, with `du` and
-  `u` in the units of the derivative and of `u0`, one row and column per storage slot (a
-  complex element has two slots, its real and imaginary part).
 - `tgrad(dT, u, p, t)` / `tgrad(u, p, t)`: `dT` has the units of `u` per unit of time squared.
 - `jvp(Jv, v, u, p, t)` / `jvp(v, u, p, t)`: `Jv` has the units of `du`, `v` those of `u`.
-- `mass_matrix`, `jac_prototype`, `sparsity`, `colorvec`, `W_prototype` act on the raw storage
-  slots and are passed on unchanged. SciMLOperators are rejected.
+- `mass_matrix` must be a diagonal matrix of plain real numbers, with one row and column
+  per storage slot. In `M*du = f`, each entry of `f` must have the units of the
+  corresponding entry of `du`, even for algebraic equations (zeros on the diagonal).
+  For example, to impose `0 = u.a + u.b - c`, set the diagonal entry corresponding
+  to `b` to zero and divide the residual by a time:
+  `du.b = (u.a + u.b - c) / 1u"s"`.
+- `jac_prototype`, `sparsity`, `colorvec`, `W_prototype` act on the raw storage slots and
+  are passed on unchanged. SciMLOperators are rejected.
+- `jac` is not supported: its matrix holds plain numbers, so its units could not be checked.
+  Solvers that need a Jacobian compute it by automatic or finite differentiation.
 - `analytic`, `vjp`, `paramjac`, `vjp_p`, `Wfact`, `Wfact_t`, `observed`, `sys`,
   `initialization_data` and `nlstep_data` are not supported: setting them throws an error.
 

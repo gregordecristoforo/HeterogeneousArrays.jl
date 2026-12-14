@@ -1,6 +1,6 @@
 using DifferentialEquations
 using ForwardDiff: ForwardDiff
-using LinearAlgebra: Diagonal
+using LinearAlgebra: Diagonal, I
 using SparseArrays: sparse
 using SciMLBase: SciMLBase, ReturnCode
 
@@ -36,6 +36,11 @@ using SciMLBase: SciMLBase, ReturnCode
         @test Set(fieldnames(SciMLBase.ODEFunction)) == Set(keys(Ext.ODEFUNCTION_FIELDS))
     end
 
+    # TODO: uncomment the tests below once `jac` is supported (it is refused until there
+    # is a matrix type that carries units). With such a matrix the entries are assigned with
+    # their units, so also remove the `ustrip` calls in `decay_jac!` above and in `jac!`
+    # below.
+    #=
     @testset "jac" begin
         njac[] = 0
         prob = ODEProblem(ODEFunction(decay!; jac = decay_jac!), u0, tspan, p)
@@ -71,12 +76,17 @@ using SciMLBase: SciMLBase, ReturnCode
         @test nz[] > 0
         @test abs(sol.u[end].z - z0 * exp(λ * 1u"s")) < 1e-8u"m"
     end
+    =#
 
     @testset "jac_prototype, sparsity and colorvec" begin
         # A chain a -> b -> c: the Jacobian is lower bidiagonal
         k = (2.0u"s^-1", 0.5u"s^-1")
         chain!(du, u, p, t) = (du.a = -k[1] * u.a; du.b = k[1] * u.a - k[2] * u.b;
             du.c = k[2] * u.b; nothing)
+        # TODO: once `jac` is supported, pass `jac = chain_jac!` to the ODEFunction below and
+        # test `nj[] > 0` after the solve. With a matrix type that carries units, also remove
+        # the `ustrip` and assign `k[1]` and `k[2]` directly.
+        #=
         nj = Ref(0)
         function chain_jac!(J, u, p, t)
             nj[] += 1
@@ -87,15 +97,15 @@ using SciMLBase: SciMLBase, ReturnCode
             J[3, 2] = k2
             return nothing
         end
+        =#
         pattern = sparse([1, 2, 2, 3], [1, 1, 2, 2], [1.0, 1.0, 1.0, 1.0], 3, 3)
         c0 = CollectionVector(a = 1.0u"mol", b = 0.0u"mol", c = 0.0u"mol")
         ctol = (a = 1e-12u"mol", b = 1e-12u"mol", c = 1e-12u"mol")
-        f = ODEFunction(chain!; jac = chain_jac!, jac_prototype = pattern,
+        f = ODEFunction(chain!; jac_prototype = pattern,
             sparsity = pattern, colorvec = [1, 2, 1])
         sol = solve(ODEProblem(f, c0, (0.0u"s", 3.0u"s")), cv_wrapper(Rodas5P());
             abstol = ctol, reltol = 1e-10)
         @test sol.retcode == ReturnCode.Success
-        @test nj[] > 0
         @test isapprox(sol.u[end].a, exp(-6.0)u"mol"; rtol = 1e-6)
         # The raw function keeps the prototype, the sparsity pattern and the coloring
         SU = shapeof(c0)
@@ -148,6 +158,39 @@ using SciMLBase: SciMLBase, ReturnCode
                 (0.0u"s", 40.0u"s")), cv_wrapper(Rodas5P()))
     end
 
+    @testset "non-diagonal mass matrix" begin
+        y0 = CollectionVector(y1 = 1.0u"mol/L", y2 = 0.0u"mol/L", y3 = 2.0u"mmol/L")
+        function rhs!(du, u, p, t)
+            du.y1 = -p.k * u.y1
+            du.y2 = p.k * u.y1
+            du.y3 = -p.k * u.y3
+            return nothing
+        end
+        solve_with(M) = solve(
+            ODEProblem(ODEFunction(rhs!; mass_matrix = M), y0, (0.0u"s", 1.0u"s"),
+                (k = 1.0u"s^-1",)),
+            cv_wrapper(Rodas5P()))
+        # Refused between fields of different units and of the same unit, dense and sparse
+        M = [1.0 0 0; 0 1.0 0; 1.0 0 1.0]
+        @test_throws "`mass_matrix` has a nonzero entry [3, 1] off the diagonal" solve_with(M)
+        @test_throws "`mass_matrix` has a nonzero entry [3, 1] off the diagonal" solve_with(sparse(M))
+        M = [1.0 1.0 0; 0 1.0 0; 0 0 1.0]
+        @test_throws "`mass_matrix` has a nonzero entry [1, 2] off the diagonal" solve_with(M)
+        # A diagonal matrix stored as a dense or sparse matrix is accepted
+        for A in ([2.0 0 0; 0 1.0 0; 0 0 1.0], sparse(Diagonal([2.0, 1.0, 1.0])))
+            sol = solve_with(A)
+            @test sol.retcode == ReturnCode.Success
+            @test isapprox(sol.u[end].y1, exp(-0.5)u"mol/L"; rtol = 1e-3)
+        end
+        # A multiple of `I`
+        @test isapprox(solve_with(2.0 * I).u[end].y1, exp(-0.5)u"mol/L"; rtol = 1e-3)
+        # Elements with units, and a value that is not a matrix
+        @test_throws "it must hold plain real numbers" solve_with(
+            Diagonal([2.0u"kg", 1.0u"kg", 1.0u"kg"]))
+        @test_throws "it must hold plain real numbers" solve_with(2.0u"kg" * I)
+        @test_throws "must be a matrix or a multiple of `I`" solve_with([1.0, 1.0, 1.0])
+    end
+
     @testset "tgrad (non-autonomous)" begin
         # x' = -k x + a t, so ∂f/∂t = a, in m/s²
         q = (k = 2.0u"s^-1", a = 3.0u"m/s^2")
@@ -193,7 +236,8 @@ using SciMLBase: SciMLBase, ReturnCode
     @testset "refused ODEFunction fields" begin
         f5(a, b, c, d, e) = nothing
         f3(a, b, c) = nothing
-        for (name, value) in (:analytic => f3, :vjp => f5, :paramjac => decay_jac!,
+        for (name, value) in (:jac => decay_jac!, :analytic => f3, :vjp => f5,
+            :paramjac => decay_jac!,
             :vjp_p => f5, :Wfact => f5, :Wfact_t => f5, :observed => f3)
             prob = ODEProblem(ODEFunction(decay!; name => value), u0, tspan, p)
             @test_throws "the ODEFunction field `$name` is not supported" solve(prob,

@@ -367,6 +367,11 @@ end
         @test eltype(sol.u) <: CollectionVector
         @test isconcretetype(eltype(sol.u))
         @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-5)
+        # a right-hand side that returns a plain vector is rejected
+        decay_plain(u, p, t) = [ustrip(u"mol/s", -p.k * u.N), ustrip(u"J/s", p.k * u.N * p.e)]
+        @test_throws "it must return a CollectionVector" solve(
+            ODEProblem(decay_plain, u0, (0.0u"s", 1.0u"hr"), p),
+            cv_wrapper(Tsit5()); abstol = tol)
     end
 
     @testset "derivative shape type stability" begin

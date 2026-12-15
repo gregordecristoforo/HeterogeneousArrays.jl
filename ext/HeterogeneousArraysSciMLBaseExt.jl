@@ -203,23 +203,23 @@ struct Refuse end
 const ODEFUNCTION_FIELDS = (
     f = Wrap(),
     mass_matrix = Pass(),
-    analytic = Refuse(),
+    analytic = Refuse(),            # its error metrics combines fields of different units
     tgrad = Wrap(),
-    jac = Refuse(),             # refused for now until we have a unit aware matrix type
+    jac = Refuse(),                 # refused until we have a unit-aware matrix type
     jvp = Wrap(),
-    vjp = Refuse(),
+    vjp = Refuse(),                 # not implemented for now
     jac_prototype = Pass(),
     sparsity = Pass(),
-    Wfact = Refuse(),
-    Wfact_t = Refuse(),
+    Wfact = Refuse(),               # a matrix mixing units, as `jac`
+    Wfact_t = Refuse(),             # a matrix mixing units, as `jac`
     W_prototype = Pass(),
-    paramjac = Refuse(),
-    vjp_p = Refuse(),
-    observed = Refuse(),
+    paramjac = Refuse(),            # a matrix mixing units, as `jac`
+    vjp_p = Refuse(),               # not implemented for now, like `vjp`
+    observed = Refuse(),            # related to symbolic modelling, not supported
     colorvec = Pass(),
-    sys = Refuse(),
-    initialization_data = Refuse(),
-    nlstep_data = Refuse()
+    sys = Refuse(),                 # related to symbolic modelling, not supported
+    initialization_data = Refuse(), # related to symbolic modelling, not supported
+    nlstep_data = Refuse()          # related to symbolic modelling, not supported
 )
 
 # `n` is the number of raw storage slots of u0.

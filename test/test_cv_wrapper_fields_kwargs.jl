@@ -358,7 +358,9 @@ using SciMLBase: SciMLBase, ReturnCode
     @testset "no allocations in the wrapped jac and tgrad" begin
         SU = shapeof(u0)
         tu = u"s"
-        jac = Ext.raw_function(decay_jac!, (Ext.PassArg(), SU, Ext.PassArg(), Ext.TimeArg()), Ext.Discard(), tu)
+        jac = Ext.raw_function(
+            decay_jac!, (
+                Ext.PassArg(), SU, Ext.PassArg(), Ext.TimeArg()), Ext.Discard(), tu)
         u = copy(rawdata(u0))
         J = zeros(2, 2)
         jac(J, u, p, 1.0)

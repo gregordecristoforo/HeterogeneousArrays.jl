@@ -118,7 +118,8 @@ end
             raw_rhs! = Ext.RawRHS{true, SU, Ext.derivative_shape(SU, u"s"), typeof(rhs!),
                 u"s"}(rhs!)
             x, y = 0.3, -0.7
-            J = ForwardDiff.jacobian((du, u) -> raw_rhs!(du, u, nothing, 0.0), zeros(2), [x, y])
+            J = ForwardDiff.jacobian((du, u) -> raw_rhs!(du, u, nothing, 0.0), zeros(2), [
+                x, y])
             d = ustrip(u"s^-1", -k * dg(complex(x, y) * u"m" / L))
             @test J ≈ [real(d) -imag(d); imag(d) real(d)]
         end
@@ -165,7 +166,8 @@ end
         c_abstol = TaggedNumber(1e-7, :kg)
         d_abstol = 1e-6u"s"
         # A tolerance given as an element sets each slot separately
-        @test Ext.raw_abstol(SU, raw, (a = a_abstol, b = b_abstol, c = c_abstol, d = d_abstol)) ==
+        @test Ext.raw_abstol(SU, raw, (
+            a = a_abstol, b = b_abstol, c = c_abstol, d = d_abstol)) ==
               [1e-3, 1e-4, 1e-5, 1e-3, 1e-4, 1e-5, 1e-7, 1e-6]
         # A plain real tolerance for a multi-slot element is rejected without a
         # `slot_tolerances` method
@@ -174,7 +176,8 @@ end
         @test_throws "define `HeterogeneousArrays.slot_tolerances(::TripleField, tol::Real)`" Ext.raw_abstol(
             SU, raw, (a = a_abstol, b = [1e-6], c = c_abstol, d = d_abstol))
         # A plain real tolerance for a one-slot element is stored with `convert`
-        @test Ext.raw_abstol(SU, raw, (a = a_abstol, b = b_abstol, c = 1e-7, d = d_abstol)) ==
+        @test Ext.raw_abstol(SU, raw, (
+            a = a_abstol, b = b_abstol, c = 1e-7, d = d_abstol)) ==
               [1e-3, 1e-4, 1e-5, 1e-3, 1e-4, 1e-5, 1e-7, 1e-6]
         # so a unitless tolerance for a Unitful field is a unit error
         @test_throws Unitful.DimensionError Ext.raw_abstol(
@@ -368,7 +371,8 @@ end
         @test isconcretetype(eltype(sol.u))
         @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-5)
         # a right-hand side that returns a plain vector is rejected
-        decay_plain(u, p, t) = [ustrip(u"mol/s", -p.k * u.N), ustrip(u"J/s", p.k * u.N * p.e)]
+        decay_plain(u, p, t) = [
+            ustrip(u"mol/s", -p.k * u.N), ustrip(u"J/s", p.k * u.N * p.e)]
         @test_throws "it must return a CollectionVector" solve(
             ODEProblem(decay_plain, u0, (0.0u"s", 1.0u"hr"), p),
             cv_wrapper(Tsit5()); abstol = tol)

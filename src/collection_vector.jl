@@ -176,7 +176,8 @@ fieldrawtype(v) = rawtype(typeof(v))
 # element type is `T`. The element then occupies `slotcount(T, ft)` slots with no padding.
 checklayouts(::Type{T}, S::NamedTuple) where {T} = checklayouts(T, keys(S), values(S))
 function checklayouts(::Type{T}, names::Tuple, specs::Tuple) where {T}
-    checklayout(first(names), T, first(specs)[2])
+    _, ft = first(specs)
+    checklayout(first(names), T, ft)
     return checklayouts(T, Base.tail(names), Base.tail(specs))
 end
 checklayouts(::Type{T}, ::Tuple{}, ::Tuple{}) where {T} = nothing
@@ -270,7 +271,8 @@ CollectionVector(; kwargs...) = CollectionVector(NamedTuple(kwargs))
 end
 @inline eltypeof(::Type{T}, S::NamedTuple) where {T} = eltypeof(T, values(S))
 @inline function eltypeof(::Type{T}, specs::Tuple) where {T}
-    promote_type(elementtype(T, first(specs)[2]), eltypeof(T, Base.tail(specs)))
+    _, ft = first(specs)
+    return promote_type(elementtype(T, ft), eltypeof(T, Base.tail(specs)))
 end
 @inline eltypeof(::Type{T}, ::Tuple{}) where {T} = Union{}
 # Number of storage slots one element of field type `ft` occupies
@@ -333,8 +335,8 @@ The compile-time shape of a `CollectionVector`: a NamedTuple mapping field names
 # e.g. x.pos[1] = 1.0u"cm"
 @inline Base.@constprop :aggressive function Base.getproperty(
         x::CollectionVector{T, S}, name::Symbol) where {T, S}
-    spec = fieldspec(S, name)
-    return fieldview(getfield(x, :data), spec[1], spec[2])
+    slot, ft = fieldspec(S, name)
+    return fieldview(getfield(x, :data), slot, ft)
 end
 
 # Helper to get the slot and field type of field `name`
@@ -363,8 +365,8 @@ field type from the shape.
 """
 @inline Base.@constprop :aggressive function slotview(
         x::CollectionVector{T, S}, name::Symbol) where {T, S}
-    spec = fieldspec(S, name)
-    return slotview(getfield(x, :data), spec[1], spec[2])
+    slot, ft = fieldspec(S, name)
+    return slotview(getfield(x, :data), slot, ft)
 end
 @inline function slotview(data, i::Int, ft)
     # `r` will almost spans one slot, but it can be two for a complex scalar
@@ -381,8 +383,8 @@ end
 
 @inline Base.@constprop :aggressive function Base.setproperty!(
         x::CollectionVector{T, S}, name::Symbol, val) where {T, S}
-    spec = fieldspec(S, name)
-    return setfield!(getfield(x, :data), spec[1], spec[2], val)
+    slot, ft = fieldspec(S, name)
+    return setfield!(getfield(x, :data), slot, ft, val)
 end
 # Assignment writes through the reinterpreted view that `slotview` returns. Indexing into
 # that view will convert the value to the element type or throw.
@@ -419,7 +421,7 @@ Materialize the unitful contents as a NamedTuple (scalar fields become
 This makes a copy of the values, it is not a view into the CollectionVector storage.
 """
 function Base.NamedTuple(x::CollectionVector{T, S}) where {T, S}
-    map(spec -> materialize_field(getfield(x, :data), spec[1], spec[2]), S)
+    map(((slot, ft),) -> materialize_field(getfield(x, :data), slot, ft), S)
 end
 materialize_field(data, i::Int, ft) = fieldview(data, i, ft)
 materialize_field(data, r::UnitRange{Int}, ft) = collect(fieldview(data, r, ft))
@@ -520,10 +522,11 @@ end
     return checkfieldlayouts(v1, v2, Base.tail(names))
 end
 @inline function checkfieldlayout(::Val{S1}, ::Val{S2}, ::Val{name}) where {S1, S2, name}
-    d, s = getfield(S1, name)[1], getfield(S2, name)[1]
-    (d isa Int) == (s isa Int) ||
+    dest, _ = getfield(S1, name)
+    src, _ = getfield(S2, name)
+    (dest isa Int) == (src isa Int) ||
         throw(layoutmismatch("field kinds (scalar/array)", S1, S2))
-    length(d) == length(s) || throw(layoutmismatch("field lengths", S1, S2))
+    length(dest) == length(src) || throw(layoutmismatch("field lengths", S1, S2))
     return nothing
 end
 @inline checkfieldlayouts(::Val, ::Val, ::Tuple{}) = nothing
@@ -578,10 +581,10 @@ function Base.show(io::IO, ::MIME"text/plain", x::CollectionVector{T, S}) where 
     print(io, ":")
     ctx = IOContext(io, :limit => true, :compact => true)
     for name in keys(S)
-        spec = getfield(S, name)
+        slot, ft = getfield(S, name)
         println(io)
         print(io, "  ", name, " = ")
-        show_field(ctx, getfield(x, :data), spec[1], spec[2])
+        show_field(ctx, getfield(x, :data), slot, ft)
     end
 end
 

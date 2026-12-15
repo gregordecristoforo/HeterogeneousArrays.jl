@@ -172,13 +172,13 @@ raw_function(f, args, ret, tft) = RawFunction{length(args), args, ret, tft}(f)
 # the type of the CollectionVector. Must be inlined.
 @inline attach_args(tft, ::Tuple{}, ::Tuple{}) = ()
 @inline function attach_args(tft, specs::Tuple, xs::Tuple)
-    return (attach_arg(specs[1], tft, xs[1]),
+    return (attach_arg(first(specs), tft, first(xs)),
         attach_args(tft, Base.tail(specs), Base.tail(xs))...)
 end
 
 @inline function call_attached(
-        a::RawFunction{N, ARGS, RET, TU}, xs...) where {N, ARGS, RET, TU}
-    return raw_return(RET, a.f(attach_args(TU, ARGS, xs)...), xs[1])
+        a::RawFunction{N, ARGS, RET, TU}, x1, xs...) where {N, ARGS, RET, TU}
+    return raw_return(RET, a.f(attach_args(TU, ARGS, (x1, xs...))...), x1)
 end
 
 # One method per number of arguments: SciMLBase tells in-place from out-of-place functions
@@ -383,7 +383,7 @@ end
 function field_tolerances(::Type{T}, SU, tol::NamedTuple) where {T}
     vals = map(keys(tol), values(tol)) do name, v
         haskey(SU, name) || return v
-        ft = getfield(SU, name)[2]
+        _, ft = getfield(SU, name)
         slotcount(T, ft) == 1 ? v : field_tolerances(ft, v)
     end
     return NamedTuple{keys(tol)}(vals)

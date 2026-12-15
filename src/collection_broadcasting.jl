@@ -139,7 +139,10 @@ end
 
 # Promotion of the storage types in the field results `rs`
 @inline storagetype(::Tuple{}) = Union{}
-@inline storagetype(rs::Tuple) = promote_type(first(rs)[1], storagetype(Base.tail(rs)))
+@inline function storagetype(rs::Tuple)
+    R, _ = first(rs)
+    return promote_type(R, storagetype(Base.tail(rs)))
+end
 
 # Slot and field type of each field of the result, from the input specs and the field
 # results `rs`
@@ -147,7 +150,7 @@ end
 @inline function resultspecs(
         ::Type{Tnew}, ::Type{T}, specs::Tuple, rs::Tuple, offset) where {Tnew, T}
     slot, ft = first(specs)
-    ftnew = first(rs)[2]
+    _, ftnew = first(rs)
     n = slotcount(Tnew, ftnew) * fieldlength(T, slot, ft)
     spec = (resultslot(slot, offset, n), ftnew)
     return (spec, resultspecs(Tnew, T, Base.tail(specs), Base.tail(rs), offset + n)...)
@@ -281,7 +284,7 @@ function field_error(scratch, bc, segs, ::Val{name}) where {name}
     try
         broadcastfield!(scratch, bc, segs, Val(name))
     catch e
-        ft = getfield(shapeof(scratch), name)[2]
+        _, ft = getfield(shapeof(scratch), name)
         return ArgumentError("Field '$name': broadcasting into elements of type " *
                              "$(elementtype(eltype(rawdata(scratch)), ft)) failed. " *
                              "Cause: $(sprint(showerror, e))")

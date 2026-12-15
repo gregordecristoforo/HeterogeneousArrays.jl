@@ -358,7 +358,7 @@ using SciMLBase: SciMLBase, ReturnCode
     @testset "no allocations in the wrapped jac and tgrad" begin
         SU = shapeof(u0)
         tu = u"s"
-        jac = Ext.raw_function(decay_jac!, (nothing, SU, nothing, Ext.TimeArg()), Ext.Discard(), tu)
+        jac = Ext.raw_function(decay_jac!, (Ext.PassArg(), SU, Ext.PassArg(), Ext.TimeArg()), Ext.Discard(), tu)
         u = copy(rawdata(u0))
         J = zeros(2, 2)
         jac(J, u, p, 1.0)
@@ -366,7 +366,7 @@ using SciMLBase: SciMLBase, ReturnCode
         @test J ≈ [-1e-3 0; 50 0]
         tgrad!(dT, u, p, t) = (dT.N = -p.k * u.N / 1u"s"; dT.E = 0u"J/s^2"; nothing)
         SD2 = Ext.derivative_shape(SU, tu, 2)
-        tgrad = Ext.raw_function(tgrad!, (SD2, SU, nothing, Ext.TimeArg()), Ext.Discard(), tu)
+        tgrad = Ext.raw_function(tgrad!, (SD2, SU, Ext.PassArg(), Ext.TimeArg()), Ext.Discard(), tu)
         dT = zeros(2)
         tgrad(dT, u, p, 1.0)
         @test (@allocated tgrad(dT, u, p, 1.0)) == 0

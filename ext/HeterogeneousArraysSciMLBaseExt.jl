@@ -137,16 +137,17 @@ end
 # `f` with each argument converted as `ARGS` (an `N`-tuple):
 #     a shape (NamedTuple)  --> wrap as a CollectionVector with that shape
 #     TimeArg()             --> attach the field_type `TU` of `tspan`
-#     nothing               --> unchanged (e.g. parameters, raw matrices)
+#     PassArg()             --> unchanged (e.g. parameters, raw matrices)
 # and converts `f`'s result as `RET`:
 #     Discard()             --> `nothing` is returned (in-place functions)
-#     nothing               --> returned unchanged (raw matrices, Bool, String, ...)
+#     PassArg()             --> returned unchanged (raw matrices, Bool, String, ...)
 #     a shape (NamedTuple)  --> convert to raw storage with `raw_result`
 #
 # The conversions are type parameters, so they are resolved at compile time.
 # Actual recipes/tables (ARGS and RET) for each function are defined further down.
 
 struct TimeArg end
+struct PassArg end
 struct Discard end
 
 struct RawFunction{N, ARGS, RET, TU, F} <: Function
@@ -161,10 +162,10 @@ raw_function(f, args, ret, tft) = RawFunction{length(args), args, ret, tft}(f)
 
 @inline attach_arg(S::NamedTuple, tft, x) = attach(S, x)
 @inline attach_arg(::TimeArg, tft, x) = attachelement(tft, x)
-@inline attach_arg(::Nothing, tft, x) = x
+@inline attach_arg(::PassArg, tft, x) = x
 
 @inline raw_return(::Discard, y, x1) = nothing
-@inline raw_return(::Nothing, y, x1) = y
+@inline raw_return(::PassArg, y, x1) = y
 @inline raw_return(S::NamedTuple, y, x1) = raw_result(S, y, x1)
 
 # The recipe `ARGS` must reach `attach` as a compile-time constant, since the shape decides
@@ -304,14 +305,14 @@ function raw_odefunction(f::SciMLBase.ODEFunction, SU, SD, tft, iip, n)
     SD2 = derivative_shape(SU, tft, 2)
     rhs = RawRHS{iip, SU, SD, typeof(f.f), tft}(f.f)
     # A `jac` writing plain numbers into the solver's matrix would be
-    #   in-place:      raw_function(f.jac, (nothing, SU, nothing, TimeArg()), Discard(), tft)
-    #   out-of-place:  raw_function(f.jac, (SU, nothing, TimeArg()), nothing, tft)
+    #   in-place:      raw_function(f.jac, (PassArg(), SU, PassArg(), TimeArg()), Discard(), tft)
+    #   out-of-place:  raw_function(f.jac, (SU, PassArg(), TimeArg()), PassArg(), tft)
     tgrad, jvp = if iip
-        (raw_function(f.tgrad, (SD2, SU, nothing, TimeArg()), Discard(), tft),
-            raw_function(f.jvp, (SD, SU, SU, nothing, TimeArg()), Discard(), tft))
+        (raw_function(f.tgrad, (SD2, SU, PassArg(), TimeArg()), Discard(), tft),
+            raw_function(f.jvp, (SD, SU, SU, PassArg(), TimeArg()), Discard(), tft))
     else
-        (raw_function(f.tgrad, (SU, nothing, TimeArg()), SD2, tft),
-            raw_function(f.jvp, (SU, SU, nothing, TimeArg()), SD, tft))
+        (raw_function(f.tgrad, (SU, PassArg(), TimeArg()), SD2, tft),
+            raw_function(f.jvp, (SU, SU, PassArg(), TimeArg()), SD, tft))
     end
     return SciMLBase.ODEFunction{iip, SciMLBase.specialization(f)}(rhs;
         mass_matrix = f.mass_matrix, tgrad, jvp,
@@ -331,9 +332,9 @@ const TIME_KWARGS = (:dt, :dtmin, :dtmax, :saveat, :tstops, :d_discontinuities)
 # Called with (u, p, t) or (dt, u, p, t): `u` gets the shape `SU` of u0, `dt` and `t` the
 # unit of `tspan`.
 function function_kwargs(SU)
-    return (isoutofdomain = (SU, nothing, TimeArg()),
-        unstable_check = (TimeArg(), SU, nothing, TimeArg()),
-        progress_message = (TimeArg(), SU, nothing, TimeArg()))
+    return (isoutofdomain = (SU, PassArg(), TimeArg()),
+        unstable_check = (TimeArg(), SU, PassArg(), TimeArg()),
+        progress_message = (TimeArg(), SU, PassArg(), TimeArg()))
 end
 # Refused, with the reason.
 const REFUSED_KWARGS = (
@@ -418,7 +419,7 @@ function raw_kwargs(SU, u0raw, tft; kwargs...)
         haskey(kw, k) && (kw[k] = strip_time(tft, kw[k], k))
     end
     for (k, args) in pairs(funcs)
-        haskey(kw, k) && (kw[k] = raw_function(kw[k], args, nothing, tft))
+        haskey(kw, k) && (kw[k] = raw_function(kw[k], args, PassArg(), tft))
     end
     haskey(kw, :abstol) && (kw[:abstol] = raw_abstol(SU, u0raw, kw[:abstol]))
     haskey(kw, :reltol) && (kw[:reltol] = raw_reltol(kw[:reltol]))

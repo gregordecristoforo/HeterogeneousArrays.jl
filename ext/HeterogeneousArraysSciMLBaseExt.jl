@@ -183,9 +183,10 @@ end
 
 # One method per number of arguments: SciMLBase tells in-place from out-of-place functions
 # by the number of arguments of their methods.
-(a::RawFunction{3})(x1, x2, x3) = call_attached(a, x1, x2, x3)
-(a::RawFunction{4})(x1, x2, x3, x4) = call_attached(a, x1, x2, x3, x4)
-(a::RawFunction{5})(x1, x2, x3, x4, x5) = call_attached(a, x1, x2, x3, x4, x5)
+for n in 3:5
+    xs = [Symbol(:x, i) for i in 1:n]
+    @eval (a::RawFunction{$n})($(xs...)) = call_attached(a, $(xs...))
+end
 
 ## The fields of the ODEFunction
 #

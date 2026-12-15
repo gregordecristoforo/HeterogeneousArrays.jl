@@ -231,31 +231,31 @@ end
 
     # LSODA.jl overloads `__solve` directly and calls a C library, so this checks that the
     # wrapper works with solvers outside OrdinaryDiffEq.
-    # Broken (not due to the wrapper): LSODA rejects the empty `CallbackSet` that recent
-    # DiffEqBase versions add to every problem on a `Vector{Float64}` in v.
+    # Broken on Julia 1.12 and later (not due to the wrapper): there DiffEqBase adds an empty
+    # `CallbackSet` to every problem, and LSODA rejects any callback,
     # see https://github.com/rveltz/LSODA.jl/pull/84.
     @testset "external __solve (LSODA)" begin
-        @test_broken solve(prob, cv_wrapper(lsoda()); abstol = tol, reltol = 1e-8,
-            saveat = 0u"minute":10u"minute":60u"minute").retcode == ReturnCode.Success
-        # TODO: uncomment the tests below once the `@test_broken` above passes.
-        #=
-        sol = solve(prob, cv_wrapper(lsoda()); abstol = tol, reltol = 1e-8,
-            saveat = 0u"minute":10u"minute":60u"minute")
-        @test sol.retcode == ReturnCode.Success
-        @test eltype(sol.u) <: CollectionVector
-        @test isconcretetype(eltype(sol.u))
-        @test sol.t ≈ (0:600:3600)u"s"
-        @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-5)
-        @test isapprox(sol.u[end].E, p.e * (u0.N - sol.u[end].N); rtol = 1e-5)
-        # out-of-place, tspan in hours
-        prob_oop = ODEProblem(decay, u0, (0.0u"hr", 1.0u"hr"), p)
-        sol = solve(prob_oop, cv_wrapper(lsoda()); abstol = tol, reltol = 1e-8)
-        @test sol.t[end] ≈ 1.0u"hr"
-        @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-5)
-        # LSODA's own interpolation is coarse: check that `sol(t)` matches it with units
-        @test sol(30u"minute").N ≈ first(sol.original(0.5)) * u"mol"
-        @test isapprox(sol(30u"minute").N, N_exact(30u"minute"); rtol = 1e-2)
-        =#
+        lsoda_broken = VERSION >= v"1.12"
+        @test solve(prob, cv_wrapper(lsoda()); abstol = tol, reltol = 1e-8,
+            saveat = 0u"minute":10u"minute":60u"minute").retcode ==
+              ReturnCode.Success broken = lsoda_broken
+        if !lsoda_broken
+            sol = solve(prob, cv_wrapper(lsoda()); abstol = tol, reltol = 1e-8,
+                saveat = 0u"minute":10u"minute":60u"minute")
+            @test eltype(sol.u) <: CollectionVector
+            @test isconcretetype(eltype(sol.u))
+            @test sol.t ≈ (0:600:3600)u"s"
+            @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-5)
+            @test isapprox(sol.u[end].E, p.e * (u0.N - sol.u[end].N); rtol = 1e-5)
+            # out-of-place, tspan in hours
+            prob_oop = ODEProblem(decay, u0, (0.0u"hr", 1.0u"hr"), p)
+            sol = solve(prob_oop, cv_wrapper(lsoda()); abstol = tol, reltol = 1e-8)
+            @test sol.t[end] ≈ 1.0u"hr"
+            @test isapprox(sol.u[end].N, N_exact(1u"hr"); rtol = 1e-5)
+            # LSODA's own interpolation is coarse: check that `sol(t)` matches it with units
+            @test sol(30u"minute").N ≈ first(sol.original(0.5)) * u"mol"
+            @test isapprox(sol(30u"minute").N, N_exact(30u"minute"); rtol = 1e-2)
+        end
     end
 
     @testset "default algorithm" begin
